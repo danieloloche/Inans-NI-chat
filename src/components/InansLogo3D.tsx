@@ -226,8 +226,10 @@ export function InansLogo3D({
               alt="inans 3D logo"
               className="w-full h-full object-cover select-none pointer-events-none"
               onError={(e) => {
-                e.currentTarget.src = '/icon-192.jpg';
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = '/icon-192.png';
               }}
+              referrerPolicy="no-referrer"
             />
 
             {/* Dynamic Glass Specular Light Sheen sweep (elevated 34px) */}
