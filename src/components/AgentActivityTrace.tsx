@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { AlertCircle, Check, ChevronRight, Loader2, Wrench } from 'lucide-react';
 import type { ToolInvocation, ToolType, WorkspacePendingConfirmation } from '../types';
 import { ToolInvocationCard } from './ToolInvocationCard';

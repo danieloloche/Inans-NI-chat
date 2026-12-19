@@ -1407,67 +1407,8 @@ export function ToolInvocationCard({
     );
   }
 
-  if (tool.tool === 'knowledge_domain' && tool.knowledgeDomainResult) {
-    const kd = tool.knowledgeDomainResult;
-    return (
-      <div className="my-2 rounded-xl border border-orange-200/80 bg-orange-50/70 dark:border-orange-900/50 dark:bg-orange-950/25 p-3 text-xs shadow-xs space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-semibold text-orange-950 dark:text-orange-200 min-w-0">
-            <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-orange-500/15 text-orange-600 dark:text-orange-400">
-              <Sparkles className="h-3.5 w-3.5" />
-            </div>
-            <span className="truncate">
-              {kd.totalDomainsInBrain || 510}-Domain Knowledge Bridge ({kd.matchedDomains.length} domain{kd.matchedDomains.length === 1 ? '' : 's'} active)
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:underline cursor-pointer shrink-0"
-          >
-            {isExpanded ? 'Hide Details' : 'Inspect Domains'}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {kd.matchedDomains.slice(0, 6).map((dom) => (
-            <span
-              key={dom.id}
-              className="px-2 py-0.5 rounded-md bg-white/90 dark:bg-stone-900 border border-orange-200/70 dark:border-orange-900/50 text-[10px] font-medium text-stone-800 dark:text-stone-200"
-            >
-              Part {dom.partNumber}: {dom.name}
-            </span>
-          ))}
-        </div>
-
-        {isExpanded && (
-          <div className="space-y-2 pt-2 border-t border-orange-200/70 dark:border-orange-900/40">
-            {kd.matchedDomains.map((dom) => (
-              <div key={dom.id} className="rounded-lg bg-white/95 dark:bg-stone-900 p-2.5 border border-orange-200/70 dark:border-stone-800 space-y-1 text-[11px]">
-                <div className="font-bold text-stone-900 dark:text-stone-100">
-                  Part {dom.partNumber} ({dom.partTitle}) — {dom.name}
-                </div>
-                <div className="text-stone-600 dark:text-stone-300">
-                  <span className="font-semibold">Mechanics:</span> {dom.coreMechanics}
-                </div>
-                <div className="text-stone-600 dark:text-stone-300">
-                  <span className="font-semibold">Architectures:</span> {dom.keyArchitectures}
-                </div>
-                <div className="text-amber-700 dark:text-amber-300">
-                  <span className="font-semibold">Trade-offs:</span> {dom.tradeOffsAndPitfalls}
-                </div>
-              </div>
-            ))}
-            {kd.recommendedTools.length > 0 && (
-              <div className="text-[10px] text-stone-600 dark:text-stone-400">
-                <span className="font-bold uppercase tracking-wider text-orange-800 dark:text-orange-300">Mapped Active Tools: </span>
-                {kd.recommendedTools.map((t) => t.functionName).join(', ')}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
+  if (tool.tool === 'knowledge_domain') {
+    return null;
   }
 
   if (tool.tool === 'memory_recall' && tool.memoryRecallResult) {

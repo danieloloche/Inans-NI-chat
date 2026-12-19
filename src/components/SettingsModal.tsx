@@ -37,6 +37,7 @@ import { CognitiveMode, UserProfile } from '../types';
 import { VOICE_PROFILES, VoiceProfile } from '../data/voiceProfiles';
 import { COGNITIVE_MODES } from '../data/intelligence';
 import { formatFirebaseAuthError, getStandaloneSignInUrl, isRunningInIframe, warmUpGoogleAuth } from '../firebase';
+import { forceRefreshApp, formatShortBuildTag } from '../utils/appUpdate';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -1231,26 +1232,39 @@ export function SettingsModal({
                 )}
 
                 {/* About & Architect */}
-                <div className="pt-3 border-t border-stone-100 dark:border-stone-800 text-center space-y-1">
-                  <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
-                    inans Natural Intelligence (NI)
-                  </p>
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                    Conceived & Architected by creator <strong>Inans Daniel</strong> (inansdaniel@gmail.com)
-                  </p>
+                <div className="pt-3 border-t border-stone-100 dark:border-stone-800 text-center space-y-2">
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
+                      inans Natural Intelligence (NI)
+                    </p>
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      Conceived &amp; Architected by creator <strong>Inans Daniel</strong> (inansdaniel@gmail.com)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void forceRefreshApp()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/80 hover:bg-stone-100 dark:hover:bg-stone-800 text-[11px] font-semibold text-stone-700 dark:text-stone-200 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refresh &amp; Update App</span>
+                  </button>
                 </div>
               </div>
             )}
           </div>
 
           {/* Footer */}
-          <div className="p-4 border-t border-stone-100 dark:border-stone-800 bg-stone-50/80 dark:bg-stone-900 flex items-center justify-between">
-            <span className="text-[11px] text-stone-400">
+          <div className="p-4 border-t border-stone-100 dark:border-stone-800 bg-stone-50/80 dark:bg-stone-900 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-stone-400 truncate">
               Session state protected with ephemeral TTL
+              {typeof __APP_BUILD_TAG__ !== 'undefined' && formatShortBuildTag(__APP_BUILD_TAG__) ? (
+                <span className="font-mono"> · {formatShortBuildTag(__APP_BUILD_TAG__)}</span>
+              ) : null}
             </span>
             <button
               onClick={onClose}
-              className="px-4 py-1.5 rounded-xl bg-stone-200 dark:bg-stone-800 text-stone-800 dark:text-stone-200 text-xs font-bold hover:bg-stone-300 dark:hover:bg-stone-700 transition-colors cursor-pointer"
+              className="px-4 py-1.5 rounded-xl bg-stone-200 dark:bg-stone-800 text-stone-800 dark:text-stone-200 text-xs font-bold hover:bg-stone-300 dark:hover:bg-stone-700 transition-colors cursor-pointer shrink-0"
             >
               Done
             </button>
