@@ -909,18 +909,36 @@ async function startServer() {
 
   const sanitizeSpeechText = (raw: unknown): string => {
     if (typeof raw !== "string") return "";
-    return raw
+    const cleaned = raw
       .replace(/<(?:thought|think|reasoning)>[\s\S]*?<\/(?:thought|think|reasoning)>/gi, "")
       .replace(/\[MOOD:\s*[^\]]+\]/gi, "")
       .replace(/```[\w]*\n[\s\S]*?```/g, " Code snippet omitted for speech. ")
       .replace(/[`*_~#>|]/g, " ")
+      // Strip tag flags, keycap badges, regional flag pairs, ZWJ emoji sequences, and standalone pictographs
+      .replace(/\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu, " ")
+      .replace(/[#*0-9]\uFE0F?\u20E3/gu, " ")
+      .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, " ")
+      .replace(
+        /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F)(?:[\u{1F3FB}-\u{1F3FF}])?(?:\u200D(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F?)(?:[\u{1F3FB}-\u{1F3FF}])?)*/gu,
+        " "
+      )
+      .replace(
+        /[\u{231A}-\u{231B}\u{23E9}-\u{23F3}\u{23F8}-\u{23FA}\u{25AA}-\u{25AB}\u{25B6}\u{25C0}\u{25FB}-\u{25FE}\u{2600}-\u{27BF}\u{2934}-\u{2935}\u{2B05}-\u{2B07}\u{2B1B}-\u{2B1C}\u{2B50}\u{2B55}\u{3030}\u{303D}\u{3297}\u{3299}\u{1F000}-\u{1FAFF}]/gu,
+        " "
+      )
+      .replace(/[\u200D\uFE0E\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/gu, "")
       .replace(/\$/g, "")
       .replace(/\\/g, "")
       .replace(/&/g, " and ")
       .replace(/[<>]/g, " ")
       .replace(/[\u0000-\u001F\u007F]/g, " ")
+      .replace(/\s+([,.;:!?])/g, "$1")
+      .replace(/,\s*,+/g, ",")
+      .replace(/!\s*!+/g, "!")
+      .replace(/\?\s*\?+/g, "?")
       .replace(/\s+/g, " ")
       .trim();
+    return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : "";
   };
 
   const splitForTts = (input: string, maxLen = 650, firstChunkMaxLen?: number): string[] => {

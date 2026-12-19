@@ -621,9 +621,42 @@ export const SCIENTIFIC_UNITS_DICTIONARY: [RegExp, string][] = [
 // ==========================================
 
 /**
+ * Silently strips emojis, ZWJ sequences, skin tones, variation selectors, flags,
+ * and keycap badges while preserving ordinary letters, numbers, currency, arrows,
+ * Greek letters, and mathematical operators.
+ */
+export function stripEmojisForSpeech(input: string): string {
+  if (!input || typeof input !== 'string') return '';
+  let text = input
+    // Flag tag sequences (e.g., England/Scotland/Wales)
+    .replace(/\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu, ' ')
+    // Keycap sequences (e.g., 1️⃣, #️⃣, *️⃣)
+    .replace(/[#*0-9]\uFE0F?\u20E3/gu, ' ')
+    // Regional indicator flag pairs (e.g., 🇳🇬, 🇺🇸)
+    .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, ' ')
+    // Standard and ZWJ emoji clusters with optional skin-tone / variation selectors
+    .replace(
+      /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F)(?:[\u{1F3FB}-\u{1F3FF}])?(?:\u200D(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F?)(?:[\u{1F3FB}-\u{1F3FF}])?)*/gu,
+      ' '
+    )
+    // Standalone BMP pictographs, hearts, weather, dingbats, and supplementary emoji blocks
+    .replace(
+      /[\u{231A}-\u{231B}\u{23E9}-\u{23F3}\u{23F8}-\u{23FA}\u{25AA}-\u{25AB}\u{25B6}\u{25C0}\u{25FB}-\u{25FE}\u{2600}-\u{27BF}\u{2934}-\u{2935}\u{2B05}-\u{2B07}\u{2B1B}-\u{2B1C}\u{2B50}\u{2B55}\u{3030}\u{303D}\u{3297}\u{3299}\u{1F000}-\u{1FAFF}]/gu,
+      ' '
+    )
+    // Leftover variation selectors, ZWJ, keycap marks, skin-tone modifiers, and tag chars
+    .replace(/[\u200D\uFE0E\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/gu, '')
+    // Tidy spaces before punctuation left behind after emoji removal
+    .replace(/\s+([,.;:!?])/g, '$1');
+
+  return text;
+}
+
+/**
  * Prepares raw text from model responses for clean, natural speech synthesis.
- * Understands emojis and infuses emotional vibe, eliminates LaTeX markup, translates equations,
- * formats currency figures, expands slang/acronyms, and removes robotic markdown noise.
+ * Silently strips all emojis (never speaking emoji names or vibe phrases aloud),
+ * eliminates LaTeX markup, translates equations, formats currency figures,
+ * expands slang/acronyms, and removes robotic markdown noise.
  */
 export function prepareTextForSpeech(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
@@ -657,25 +690,20 @@ export function prepareTextForSpeech(rawText: string): string {
     text = text.replace(pattern, replacement);
   }
 
-  // 9. Consolidate repeated emoji bursts into single warm vibe statements
-  text = consolidateEmojiBursts(text);
+  // 9. Silently strip all emojis and pictographic symbols so TTS never speaks them
+  text = stripEmojisForSpeech(text);
 
-  // 10. Map individual emojis to conversational emotion/vibe expressions
-  for (const [emoji, vibe] of Object.entries(EMOJI_VIBE_DICTIONARY)) {
-    text = text.split(emoji).join(vibe);
-  }
-
-  // 11. Expand scientific units
+  // 10. Expand scientific units
   for (const [pattern, replacement] of SCIENTIFIC_UNITS_DICTIONARY) {
     text = text.replace(pattern, replacement);
   }
 
-  // 12. Map common unicode symbols and operators from dictionary
+  // 11. Map common unicode symbols and operators from dictionary
   for (const [symbol, spokenForm] of Object.entries(COMMON_SYMBOLS_DICTIONARY)) {
     text = text.split(symbol).join(spokenForm);
   }
 
-  // 13. Map unicode Greek letters
+  // 12. Map unicode Greek letters
   for (const [letter, name] of Object.entries(GREEK_LETTERS_DICTIONARY)) {
     if (!letter.startsWith('\\')) {
       const regex = new RegExp(letter, 'g');
@@ -683,46 +711,25 @@ export function prepareTextForSpeech(rawText: string): string {
     }
   }
 
-  // 14. Handle percentage (e.g. 50% -> 50 percent)
+  // 13. Handle percentage (e.g. 50% -> 50 percent)
   text = text.replace(/(\d+(?:\.\d+)?)\s*%/g, '$1 percent');
 
-  // 15. Strip any leftover unhandled emojis cleanly so screen reader doesn't read robot codes
-  text = text.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1FA70}-\u{1FAFF}]/gu, ' ');
+  // 14. Final emoji sweep so zero emoji characters survive dictionary expansion
+  text = stripEmojisForSpeech(text);
 
-  // 16. Final safety sweep: ensure NO isolated dollar signs or backslashes survive
+  // 15. Final safety sweep: ensure NO isolated dollar signs or backslashes survive
   text = text.replace(/\$/g, '');
   text = text.replace(/\\/g, '');
 
-  // 17. Clean up redundant punctuation (e.g., ", ," -> ",", "...," -> "...")
+  // 16. Clean up redundant punctuation (e.g., ", ," -> ",", "...," -> "...")
   text = text.replace(/,\s*,+/g, ',');
   text = text.replace(/\.\s*\.+/g, '...');
   text = text.replace(/!\s*!+/g, '!');
   text = text.replace(/\?\s*\?+/g, '?');
+  text = text.replace(/^[,;:.\s]+$/, '');
 
-  // 18. Collapse multiple whitespace & trim
+  // 17. Collapse multiple whitespace & trim
   text = text.replace(/\s+/g, ' ').trim();
-
-  return text;
-}
-
-/**
- * Consolidates consecutive identical or similar emoji clusters into a single human emotional statement
- */
-function consolidateEmojiBursts(input: string): string {
-  let text = input;
-
-  // Multi hearts
-  text = text.replace(/(?:[❤️🧡💛💚💙💜🤍🤎🖤💖💗💓💞💕]\s*){2,}/gu, ' so much love, ');
-  // Multi laugh
-  text = text.replace(/(?:[😂🤣😹😆]\s*){2,}/gu, " haha, that's hilarious, ");
-  // Multi fire
-  text = text.replace(/(?:[🔥⚡💥]\s*){2,}/gu, ' pure fire energy! ');
-  // Multi sparkles
-  text = text.replace(/(?:[✨🌟⭐💫❇️]\s*){2,}/gu, ' magical sparkles, ');
-  // Multi celebration
-  text = text.replace(/(?:[🎉🎊🥳🍾🥂]\s*){2,}/gu, ' huge celebration! ');
-  // Multi applause / gratitude
-  text = text.replace(/(?:[👏🙌🙏🫶]\s*){2,}/gu, ' big applause and gratitude, ');
 
   return text;
 }
@@ -847,19 +854,12 @@ export function splitTextIntoSpokenSentences(rawText: string): SpokenSentenceIte
   for (let i = 0; i < rawSegments.length; i++) {
     const orig = rawSegments[i];
     const spoken = prepareTextForSpeech(orig);
-    // If spoken conversion produced speech text, include it
-    if (spoken && spoken.trim().length > 0) {
+    // Include only segments that still contain speakable words after silent emoji stripping
+    if (spoken && spoken.trim().length > 0 && /[\p{L}\p{N}]/u.test(spoken)) {
       result.push({
         index: result.length,
         originalText: orig,
         spokenText: spoken.trim()
-      });
-    } else if (orig.trim().length > 0) {
-      // Fallback: use cleaned original text so nothing is lost
-      result.push({
-        index: result.length,
-        originalText: orig,
-        spokenText: orig.replace(/[*#_~`\[\]()]/g, ' ').trim()
       });
     }
   }
