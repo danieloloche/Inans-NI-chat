@@ -141,7 +141,7 @@ export function SplashScreen({
               transition={{ duration: 0.4, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-2 mb-5 sm:mb-6 max-w-sm"
             >
-              <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-stone-900">
+              <h1 className="font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-stone-900">
                 inans
               </h1>
               <p className="text-sm sm:text-[15px] font-medium text-stone-700 text-balance leading-snug">
@@ -250,7 +250,7 @@ export function SplashScreen({
                         role="radio"
                         aria-checked={isSelected}
                         onClick={() => onSelectMode(m.id)}
-                        className={`flex items-center justify-center gap-1.5 min-h-[42px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/60 ${
+                        className={`flex items-center justify-center gap-1.5 min-h-[44px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/60 ${
                           isSelected
                             ? 'bg-white text-stone-900 shadow-xs font-semibold'
                             : 'text-stone-600 hover:text-stone-900 hover:bg-white/50'

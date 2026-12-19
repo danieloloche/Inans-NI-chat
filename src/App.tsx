@@ -6295,6 +6295,18 @@ export default function App() {
                 <EmptyChatState
                   userName={userName}
                   isTyping={input.trim().length > 0}
+                  selectedMode={cognitiveMode}
+                  onSelectMode={(m) => {
+                    setCognitiveMode(m);
+                    try { localStorage.setItem('inans_cognitive_mode', m); } catch {}
+                    syncProfileStateToCloud({ cognitiveMode: m });
+                  }}
+                  onQuickPrompt={(prompt) => {
+                    void handleSendMessage(undefined, prompt);
+                  }}
+                  onStartVoice={() => {
+                    void startVoiceSession();
+                  }}
                   onOpenSplash={() => {
                     setIsReplayingSplash(true);
                     setShowSplashScreen(true);
