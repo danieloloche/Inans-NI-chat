@@ -1,0 +1,342 @@
+{
+  "entities": {
+    "UserProfileDoc": {
+      "title": "UserProfileDoc",
+      "description": "Cloud-synced user attunement profile, voice & cognitive preferences, mood check-in history, and breathing progress for cross-device continuity.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who owns this profile."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Preferred calling name."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "User role, discipline, or background."
+        },
+        "pronouns": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Preferred pronouns or address."
+        },
+        "personalityTraits": {
+          "type": "array",
+          "description": "Bounded list of user personality trait tags (max 25)."
+        },
+        "communicationPreference": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Preferred communication style with Inans."
+        },
+        "coreInterests": {
+          "type": "array",
+          "description": "Bounded list of core interest tags (max 25)."
+        },
+        "customBio": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Personal notes and context remembered by Inans."
+        },
+        "cognitiveMode": {
+          "type": "string",
+          "enum": ["companion", "reasoning", "coder", "creative", "planner"],
+          "description": "Active cognitive mode."
+        },
+        "selectedVoiceName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Selected voice persona name."
+        },
+        "voiceSpeed": {
+          "type": "number",
+          "description": "Speech playback speed multiplier (0.5 to 2.0)."
+        },
+        "moodHistory": {
+          "type": "array",
+          "description": "Bounded list of mood check-in entries (max 200)."
+        },
+        "breathingStreak": {
+          "type": "number",
+          "description": "Consecutive breathing practice streak in days."
+        },
+        "breathingTotalMinutes": {
+          "type": "number",
+          "description": "Cumulative mindful breathing duration in minutes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned document creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned document last update timestamp."
+        }
+      },
+      "required": ["ownerId", "name", "cognitiveMode", "createdAt", "updatedAt"]
+    },
+    "ChatSessionDoc": {
+      "title": "ChatSessionDoc",
+      "description": "Cloud-synced conversation session containing metadata and sanitized message history (binary attachments pruned for Firestore limits).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique session identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the session owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Session display title."
+        },
+        "cognitiveMode": {
+          "type": "string",
+          "enum": ["companion", "reasoning", "coder", "creative", "planner"],
+          "description": "Cognitive mode active for the session."
+        },
+        "isAiTitled": {
+          "type": "boolean",
+          "description": "Whether title was summarized automatically."
+        },
+        "isCustomRenamed": {
+          "type": "boolean",
+          "description": "Whether user manually renamed the session."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Original ISO-8601 session start timestamp."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Latest ISO-8601 message activity timestamp."
+        },
+        "messages": {
+          "type": "array",
+          "description": "Bounded list of sanitized message objects (max 250)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "title", "messages", "createdAt", "updatedAt"]
+    },
+    "ImplantedMemoryDoc": {
+      "title": "ImplantedMemoryDoc",
+      "description": "Cloud-synced persistent memory note remembered by Inans.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique memory identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the memory owner."
+        },
+        "messageId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional source message ID."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "description": "Memory text content."
+        },
+        "sourceRole": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Originating message role."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["fact", "question", "instruction", "wisdom"],
+          "description": "Memory category."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Bounded tag array (max 15)."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether memory is pinned."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Original ISO-8601 memory creation timestamp."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "text", "category", "createdAt", "updatedAt"]
+    },
+    "TodoDoc": {
+      "title": "TodoDoc",
+      "description": "Cloud-synced Care List intention / daily self-care task.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique todo identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the task owner."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Care intention description."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether task is completed."
+        },
+        "clientCreatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Original ISO-8601 creation timestamp."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "text", "completed", "createdAt", "updatedAt"]
+    },
+    "BlueprintProgressDoc": {
+      "title": "BlueprintProgressDoc",
+      "description": "Cloud-synced progress status and personal engineering note for a single stage in the 13-part Brain Blueprint.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier matching stageId."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who owns this progress record."
+        },
+        "stageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Blueprint stage identifier (e.g. bp-1-project-vision-and-mission)."
+        },
+        "stageStatus": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "completed"],
+          "description": "User-tracked milestone status for this blueprint stage."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional user engineering note for this stage."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Client ISO-8601 timestamp used for offline merge ordering."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned Firestore update timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "stageId", "stageStatus", "note", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfileDoc" },
+      "description": "Master user document storing synced attunement profile, voice settings, mood journey, and breathing progress."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionDoc" },
+      "description": "User's cloud-synced conversation sessions under their master user gate."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/ImplantedMemoryDoc" },
+      "description": "User's cloud-synced implanted permanent memories under their master user gate."
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": { "$ref": "#/entities/TodoDoc" },
+      "description": "User's cloud-synced Care List intentions under their master user gate."
+    },
+    "/users/{userId}/blueprintProgress/{stageId}": {
+      "schema": { "$ref": "#/entities/BlueprintProgressDoc" },
+      "description": "User's cloud-synced 13-part Brain Blueprint stage progress and notes under their master user gate."
+    }
+  }
+}

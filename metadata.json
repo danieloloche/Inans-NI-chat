@@ -1,0 +1,6 @@
+{
+  "name": "inans NI Chat",
+  "description": "A Natural Intelligence (NI) chatbot focused on empathy and human-like connection.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

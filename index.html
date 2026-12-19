@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>inans | Natural Intelligence</title>
+    <meta name="description" content="inans — Natural Intelligence (NI) with empathetic human warmth, solace, and deep reasoning." />
+    <meta property="og:title" content="inans | Natural Intelligence" />
+    <meta property="og:description" content="inans — Natural Intelligence (NI) with empathetic human warmth, solace, and deep reasoning." />
+    
+    <!-- PWA Settings & Manifest -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#F97316" />
+    <meta name="application-name" content="inans" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="inans-build" content="__INANS_BUILD_TAG__" />
+    
+    <!-- iOS / Safari PWA Support -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="inans" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="512x512" href="/icon-512.png" />
+    
+    <!-- Favicon & Icons -->
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png" />
+    <link rel="shortcut icon" href="/icon-192.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+
+    <!-- Instant Preboot Eliminator & Cache Buster for Mobile Browsers -->
+    <style>
+      #inans-initial-preboot,
+      .inans-preboot-dismissed {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+    </style>
+    <script>
+      (function() {
+        function purgeStaleElements() {
+          try {
+            var stale = document.getElementById('inans-initial-preboot');
+            if (stale && stale.parentNode) {
+              stale.parentNode.removeChild(stale);
+            }
+          } catch(e) {}
+        }
+        purgeStaleElements();
+        window.addEventListener('DOMContentLoaded', purgeStaleElements);
+        window.dismissPreboot = function() { purgeStaleElements(); };
+
+        // Proactively delete outdated PWA caches while preserving offline conversations and the active static icon cache
+        if ('caches' in window) {
+          var activeBuildTag = '__INANS_BUILD_TAG__';
+          var activeStaticCache = activeBuildTag.indexOf('INANS_BUILD_TAG') === -1 ? 'inans-static-' + activeBuildTag : '';
+          caches.keys().then(function(names) {
+            for (var i = 0; i < names.length; i++) {
+              var key = names[i];
+              var isConversation = key.indexOf('inans-conversations') === 0;
+              var isCurrentStatic = activeStaticCache && key === activeStaticCache;
+              if (!isConversation && !isCurrentStatic) {
+                caches.delete(key);
+              }
+            }
+          }).catch(function() {});
+        }
+
+        // Support one-click deep reset via ?reset=true URL parameter (preserves saved conversations)
+        if (window.location.search && (window.location.search.indexOf('reset') !== -1 || window.location.search.indexOf('clean') !== -1)) {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              regs.forEach(function(r) { r.unregister(); });
+            }).catch(function() {});
+          }
+          if ('caches' in window) {
+            caches.keys().then(function(keys) {
+              keys.forEach(function(k) {
+                if (k.indexOf('inans-conversations') !== 0) caches.delete(k);
+              });
+            }).catch(function() {});
+          }
+          try {
+            sessionStorage.clear();
+            localStorage.removeItem('inans_cached_app_version');
+          } catch(e) {}
+        }
+      })();
+
+      // Early PWA Install Prompt Capture
+      window.__inans_install_prompt = null;
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__inans_install_prompt = e;
+        window.dispatchEvent(new CustomEvent('inans-prompt-ready', { detail: e }));
+      });
+      window.addEventListener('appinstalled', function() {
+        window.__inans_install_prompt = null;
+        window.dispatchEvent(new CustomEvent('inans-installed'));
+      });
+    </script>
+  </head>
+  <body style="margin:0;padding:0;background:#FAF8F5;">
+    <!-- Main React Application Root -->
+    <div id="root"></div>
+
+    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function() {
+        var mountedCheck = function() {
+          var root = document.getElementById('root');
+          return Boolean(root && root.children && root.children.length > 0);
+        };
+        var showRecoveryCard = function() {
+          var root = document.getElementById('root');
+          if (!root || mountedCheck()) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#FAF8F5;color:#292524;">' +
+              '<div style="max-width:400px;width:100%;background:#fff;border:1px solid #fed7aa;border-radius:24px;padding:32px;text-align:center;box-shadow:0 12px 30px rgba(0,0,0,0.06);">' +
+                '<h2 style="margin:0 0 8px;font-size:20px;font-weight:700;">Refreshing Inans…</h2>' +
+                '<p style="margin:0 0 20px;font-size:14px;color:#57534e;line-height:1.5;">The app updated while this tab was loading. Tap below to load the latest version cleanly.</p>' +
+                '<button id="inans-hard-reload-btn" style="background:#f97316;color:#fff;border:none;border-radius:14px;padding:12px 22px;font-size:14px;font-weight:600;cursor:pointer;">Reload Inans</button>' +
+              '</div>' +
+            '</div>';
+          var btn = document.getElementById('inans-hard-reload-btn');
+          if (btn) {
+            btn.onclick = function() {
+              try { sessionStorage.removeItem('inans_auto_recover'); } catch(e) {}
+              if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations().then(function(regs) {
+                  regs.forEach(function(r) { r.unregister(); });
+                }).catch(function() {});
+              }
+              if ('caches' in window) {
+                caches.keys().then(function(keys) {
+                  keys.forEach(function(k) {
+                    if (k.indexOf('inans-conversations') !== 0) caches.delete(k);
+                  });
+                }).catch(function() {});
+              }
+              setTimeout(function() {
+                window.location.replace(window.location.pathname + '?reset=1&v=' + Date.now());
+              }, 120);
+            };
+          }
+        };
+        setTimeout(function() {
+          if (mountedCheck()) return;
+          var alreadyTried = false;
+          try { alreadyTried = sessionStorage.getItem('inans_auto_recover') === '1'; } catch(e) {}
+          if (!alreadyTried) {
+            try { sessionStorage.setItem('inans_auto_recover', '1'); } catch(e) {}
+            if ('serviceWorker' in navigator) {
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                regs.forEach(function(r) { r.unregister(); });
+              }).catch(function() {});
+            }
+            if ('caches' in window) {
+              caches.keys().then(function(keys) {
+                keys.forEach(function(k) {
+                  if (k.indexOf('inans-conversations') !== 0) caches.delete(k);
+                });
+              }).catch(function() {});
+            }
+            setTimeout(function() {
+              if (!mountedCheck()) {
+                window.location.replace(window.location.pathname + '?reset=1&v=' + Date.now());
+              }
+            }, 150);
+          } else {
+            showRecoveryCard();
+          }
+        }, 4500);
+      })();
+    </script>
+  </body>
+</html>

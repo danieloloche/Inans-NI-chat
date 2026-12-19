@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="warmGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FB923C" />
+      <stop offset="50%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <!-- Background with warm rounded squircle -->
+  <rect width="512" height="512" rx="128" fill="#FFFDF8" />
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#warmGrad)" />
+  <circle cx="256" cy="256" r="180" fill="url(#glow)" />
+  
+  <!-- inans Emblem: Zen Harmony Loops & Emotional Resonance Symbol -->
+  <g transform="translate(256, 256)" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Outer Gentle Aura Loop -->
+    <circle cx="0" cy="0" r="120" stroke-opacity="0.3" stroke-width="12" stroke-dasharray="16 12" />
+    
+    <!-- Central inans Heart & Resonance Form -->
+    <path d="M 0 -70 C 45 -70 80 -35 80 15 C 80 75 0 115 0 115 C 0 115 -80 75 -80 15 C -80 -35 -45 -70 0 -70 Z" fill="#FFFFFF" fill-opacity="0.95" stroke="none" />
+    
+    <!-- Radiant Inner Spark -->
+    <circle cx="0" cy="0" r="18" fill="#F97316" stroke="#FFFFFF" stroke-width="6" />
+    <path d="M 0 -35 L 0 -15 M 0 15 L 0 35 M -35 0 L -15 0 M 15 0 L 35 0" stroke="#F97316" stroke-width="5" stroke-linecap="round" />
+  </g>
+</svg>

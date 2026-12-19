@@ -1,0 +1,347 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly allowed below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isMasterUserOwner(userId) {
+      return isOwner(userId) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Validation Helper: UserProfileDoc
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'cognitiveMode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'role', 'pronouns', 'personalityTraits',
+          'communicationPreference', 'coreInterests', 'customBio',
+          'cognitiveMode', 'selectedVoiceName', 'voiceSpeed',
+          'moodHistory', 'breathingStreak', 'breathingTotalMinutes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() <= 120 &&
+        (!('role' in data) || (data.role is string && data.role.size() <= 160)) &&
+        (!('pronouns' in data) || (data.pronouns is string && data.pronouns.size() <= 64)) &&
+        (!('personalityTraits' in data) || (
+          data.personalityTraits is list &&
+          data.personalityTraits.size() <= 25 &&
+          (data.personalityTraits.size() == 0 || (data.personalityTraits[0] is string && data.personalityTraits[0].size() <= 80))
+        )) &&
+        (!('communicationPreference' in data) || (data.communicationPreference is string && data.communicationPreference.size() <= 160)) &&
+        (!('coreInterests' in data) || (
+          data.coreInterests is list &&
+          data.coreInterests.size() <= 25 &&
+          (data.coreInterests.size() == 0 || (data.coreInterests[0] is string && data.coreInterests[0].size() <= 80))
+        )) &&
+        (!('customBio' in data) || (data.customBio is string && data.customBio.size() <= 2000)) &&
+        data.cognitiveMode in ['companion', 'reasoning', 'coder', 'creative', 'planner'] &&
+        (!('selectedVoiceName' in data) || (data.selectedVoiceName is string && data.selectedVoiceName.size() <= 100)) &&
+        (!('voiceSpeed' in data) || (data.voiceSpeed is number && data.voiceSpeed >= 0.5 && data.voiceSpeed <= 2.0)) &&
+        (!('moodHistory' in data) || (
+          data.moodHistory is list &&
+          data.moodHistory.size() <= 200 &&
+          (data.moodHistory.size() == 0 || (
+            data.moodHistory[0] is map &&
+            data.moodHistory[0].mood is string && data.moodHistory[0].mood.size() <= 64 &&
+            data.moodHistory[0].timestamp is string && data.moodHistory[0].timestamp.size() <= 64
+          ))
+        )) &&
+        (!('breathingStreak' in data) || (data.breathingStreak is number && data.breathingStreak >= 0 && data.breathingStreak <= 100000)) &&
+        (!('breathingTotalMinutes' in data) || (data.breathingTotalMinutes is number && data.breathingTotalMinutes >= 0 && data.breathingTotalMinutes <= 10000000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Helper: ChatSessionDoc
+    function isValidChatSession(data, userId, sessionId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'messages', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'cognitiveMode',
+          'isAiTitled', 'isCustomRenamed', 'clientCreatedAt', 'clientUpdatedAt',
+          'messages', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == sessionId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        (!('cognitiveMode' in data) || data.cognitiveMode in ['companion', 'reasoning', 'coder', 'creative', 'planner']) &&
+        (!('isAiTitled' in data) || data.isAiTitled is bool) &&
+        (!('isCustomRenamed' in data) || data.isCustomRenamed is bool) &&
+        (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64)) &&
+        (!('clientUpdatedAt' in data) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64)) &&
+        data.messages is list &&
+        data.messages.size() <= 250 &&
+        (data.messages.size() == 0 || (
+          data.messages[0] is map &&
+          data.messages[0].id is string && data.messages[0].id.size() <= 128 &&
+          data.messages[0].role in ['user', 'model', 'other'] &&
+          data.messages[0].text is string && data.messages[0].text.size() <= 65000
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Helper: ImplantedMemoryDoc
+    function isValidImplantedMemory(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'text', 'category', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'messageId', 'text', 'sourceRole',
+          'category', 'tags', 'pinned', 'clientCreatedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == memoryId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        (!('messageId' in data) || (data.messageId is string && data.messageId.size() <= 128)) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 8000 &&
+        (!('sourceRole' in data) || data.sourceRole in ['user', 'model']) &&
+        data.category in ['fact', 'question', 'instruction', 'wisdom'] &&
+        (!('tags' in data) || (
+          data.tags is list &&
+          data.tags.size() <= 15 &&
+          (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 64))
+        )) &&
+        (!('pinned' in data) || data.pinned is bool) &&
+        (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Helper: TodoDoc
+    function isValidTodo(data, userId, todoId) {
+      return data.keys().hasAll(['id', 'ownerId', 'text', 'completed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'text', 'completed', 'clientCreatedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == todoId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+        data.completed is bool &&
+        (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Helper: BlueprintProgressDoc
+    function isValidBlueprintProgress(data, userId, stageId) {
+      return data.keys().hasAll(['id', 'ownerId', 'stageId', 'stageStatus', 'note', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'stageId', 'stageStatus', 'note', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == stageId &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.stageId) &&
+        data.stageId == stageId &&
+        data.stageStatus in ['not_started', 'in_progress', 'completed'] &&
+        data.note is string && data.note.size() <= 1000 &&
+        (!('clientUpdatedAt' in data) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Master User Document (/users/{userId})
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'pronouns', 'personalityTraits',
+          'communicationPreference', 'coreInterests', 'customBio',
+          'cognitiveMode', 'selectedVoiceName', 'voiceSpeed',
+          'moodHistory', 'breathingStreak', 'breathingTotalMinutes',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // Synced Chat Sessions (/users/{userId}/sessions/{sessionId})
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isValidChatSession(incoming(), userId, sessionId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isValidChatSession(incoming(), userId, sessionId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId) && (
+            // Action: Rename session title
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isCustomRenamed', 'clientUpdatedAt', 'updatedAt']) ||
+            // Action: Sync session messages / metadata
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messages', 'cognitiveMode', 'isAiTitled', 'isCustomRenamed', 'clientUpdatedAt', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isMasterUserOwner(userId);
+      }
+
+      // Synced Implanted Memories (/users/{userId}/memories/{memoryId})
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidImplantedMemory(incoming(), userId, memoryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidImplantedMemory(incoming(), userId, memoryId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId) && (
+            // Action: Edit memory content / category / pin
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'category', 'sourceRole', 'messageId', 'tags', 'pinned', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isMasterUserOwner(userId);
+      }
+
+      // Synced Care List Todos (/users/{userId}/todos/{todoId})
+      match /todos/{todoId} {
+        allow get: if isValidId(userId) && isValidId(todoId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(todoId) &&
+          isValidTodo(incoming(), userId, todoId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(todoId) &&
+          isValidTodo(incoming(), userId, todoId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId) && (
+            // Action: Toggle completion
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            // Action: Update todo text & completion
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'completed', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(todoId) &&
+          isMasterUserOwner(userId);
+      }
+
+      // Synced Brain Blueprint Progress (/users/{userId}/blueprintProgress/{stageId})
+      match /blueprintProgress/{stageId} {
+        allow get: if isValidId(userId) && isValidId(stageId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && request.query.limit <= 200;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(stageId) &&
+          isValidBlueprintProgress(incoming(), userId, stageId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(stageId) &&
+          isValidBlueprintProgress(incoming(), userId, stageId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().stageId == existing().stageId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isMasterUserOwner(userId) && (
+            // Action: Update stage status
+            incoming().diff(existing()).affectedKeys().hasOnly(['stageStatus', 'clientUpdatedAt', 'updatedAt']) ||
+            // Action: Update engineering note
+            incoming().diff(existing()).affectedKeys().hasOnly(['note', 'clientUpdatedAt', 'updatedAt']) ||
+            // Action: Update both stage status and engineering note
+            incoming().diff(existing()).affectedKeys().hasOnly(['stageStatus', 'note', 'clientUpdatedAt', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(stageId) &&
+          isMasterUserOwner(userId);
+      }
+    }
+  }
+}
