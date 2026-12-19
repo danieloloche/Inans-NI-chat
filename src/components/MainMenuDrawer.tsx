@@ -42,6 +42,7 @@ interface MainMenuDrawerProps {
   onOpenSettingsTab?: (tab: 'memory' | 'voice' | 'profile') => void;
   onOpenSplash: () => void;
   onInstallApp: () => void;
+  isAppInstalled?: boolean;
   onExportChatTxt?: () => void;
   canExportChat?: boolean;
   userProfile?: UserProfile;
@@ -73,6 +74,7 @@ export const MainMenuDrawer: React.FC<MainMenuDrawerProps> = ({
   onOpenSettingsTab,
   onOpenSplash,
   onInstallApp,
+  isAppInstalled = false,
   onExportChatTxt,
   canExportChat = false,
   userProfile,
@@ -543,20 +545,22 @@ export const MainMenuDrawer: React.FC<MainMenuDrawerProps> = ({
                   <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    onInstallApp();
-                    onClose();
-                  }}
-                  className="w-full p-2.5 rounded-xl bg-stone-50 hover:bg-stone-100 border border-stone-200/60 text-left flex items-center justify-between text-xs font-semibold text-stone-700 cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Smartphone className="w-4 h-4 text-orange-500" />
-                    <span>Install App on Device</span>
-                  </div>
-                  <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
-                </button>
+                {!isAppInstalled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInstallApp();
+                      onClose();
+                    }}
+                    className="w-full p-2.5 rounded-xl bg-stone-50 hover:bg-stone-100 border border-stone-200/60 text-left flex items-center justify-between text-xs font-semibold text-stone-700 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Smartphone className="w-4 h-4 text-orange-500" />
+                      <span>Install App on Device</span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
+                  </button>
+                )}
 
                 <button
                   type="button"

@@ -1759,20 +1759,29 @@ export default function App() {
     }
   });
 
+  const isPromptingInstallRef = useRef(false);
+
   const handleHeaderInstallClick = async () => {
+    if (isPromptingInstallRef.current) return;
     const prompt = deferredPrompt || (typeof window !== 'undefined' ? (window as any).__inans_install_prompt : null);
-    if (prompt) {
+    if (prompt && typeof prompt.prompt === 'function') {
+      isPromptingInstallRef.current = true;
       try {
         await prompt.prompt();
-        const { outcome } = await prompt.userChoice;
-        if (outcome === 'accepted') {
+        const choice = await prompt.userChoice;
+        if (choice?.outcome === 'accepted') {
           setIsStandalone(true);
           setShowInstallBanner(false);
-          setDeferredPrompt(null);
           return;
         }
       } catch (err) {
         console.error('Header install prompt error:', err);
+      } finally {
+        if (typeof window !== 'undefined' && (window as any).__inans_install_prompt === prompt) {
+          (window as any).__inans_install_prompt = null;
+        }
+        setDeferredPrompt(null);
+        isPromptingInstallRef.current = false;
       }
     }
     setShowInstallModal(true);
@@ -2352,16 +2361,28 @@ export default function App() {
       (window as any).__inans_install_prompt = null;
     };
 
+    const mq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(display-mode: standalone)')
+      : null;
+    const handleDisplayModeChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setIsStandalone(true);
+        setShowInstallBanner(false);
+      }
+    };
+
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('inans-prompt-ready', handlePromptReady);
     window.addEventListener('appinstalled', handleAppInstalled);
     window.addEventListener('inans-installed', handleAppInstalled);
+    mq?.addEventListener?.('change', handleDisplayModeChange);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('inans-prompt-ready', handlePromptReady);
       window.removeEventListener('appinstalled', handleAppInstalled);
       window.removeEventListener('inans-installed', handleAppInstalled);
+      mq?.removeEventListener?.('change', handleDisplayModeChange);
     };
   }, []);
 
@@ -6899,6 +6920,7 @@ export default function App() {
           setShowInstallBanner(false);
           setDeferredPrompt(null);
         }}
+        onPromptConsumed={() => setDeferredPrompt(null)}
         onDismiss={() => {
           setShowInstallBanner(false);
           localStorage.setItem('inans_pwa_banner_dismissed', 'true');
@@ -6915,6 +6937,7 @@ export default function App() {
           setShowInstallBanner(false);
           setDeferredPrompt(null);
         }}
+        onPromptConsumed={() => setDeferredPrompt(null)}
       />
 
       {/* Creator Overseer & Real-Time Traffic Monitor */}
@@ -7195,6 +7218,7 @@ export default function App() {
           handleHeaderInstallClick();
           setShowMainMenu(false);
         }}
+        isAppInstalled={isStandalone}
         onExportChatTxt={handleExportChatTxt}
         canExportChat={currentMessages.some(
           m => m.role === 'user' || m.role === 'other' || (m.text && m.text.trim().length > 0 && !m.isGreeting)

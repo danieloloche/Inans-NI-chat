@@ -9,6 +9,7 @@ interface PWAInstallBannerProps {
   onDismiss: () => void;
   deferredPrompt?: any;
   onInstalled?: () => void;
+  onPromptConsumed?: () => void;
 }
 
 export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
@@ -16,21 +17,32 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
   onOpenModal,
   onDismiss,
   deferredPrompt,
-  onInstalled
+  onInstalled,
+  onPromptConsumed
 }) => {
+  const [isPrompting, setIsPrompting] = React.useState(false);
+
   const handleDirectInstall = async (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isPrompting) return;
     const prompt = deferredPrompt || (typeof window !== 'undefined' ? (window as any).__inans_install_prompt : null);
-    if (prompt) {
+    if (prompt && typeof prompt.prompt === 'function') {
+      setIsPrompting(true);
       try {
         await prompt.prompt();
-        const { outcome } = await prompt.userChoice;
-        if (outcome === 'accepted') {
+        const choice = await prompt.userChoice;
+        if (choice?.outcome === 'accepted') {
           onInstalled?.();
           return;
         }
       } catch (err) {
         console.error('Direct install prompt error:', err);
+      } finally {
+        if (typeof window !== 'undefined' && (window as any).__inans_install_prompt === prompt) {
+          (window as any).__inans_install_prompt = null;
+        }
+        onPromptConsumed?.();
+        setIsPrompting(false);
       }
     }
     onOpenModal();
@@ -54,7 +66,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
                 src={inansProfile} 
                 alt="inans icon" 
                 className="w-full h-full object-cover" 
-                onError={(e) => { e.currentTarget.src = '/icon-192.jpg'; }}
+                onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/icon-192.png'; }}
                 referrerPolicy="no-referrer" 
               />
             </div>
@@ -70,11 +82,12 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              disabled={isPrompting}
               onClick={handleDirectInstall}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-sans font-bold shadow-xs flex items-center gap-1 transition-all cursor-pointer active:scale-95"
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-sans font-bold shadow-xs flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-70"
             >
               <Download className="w-3 h-3" />
-              <span>Install</span>
+              <span>{isPrompting ? 'Opening...' : 'Install'}</span>
             </button>
             <button
               type="button"

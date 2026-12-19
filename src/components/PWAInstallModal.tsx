@@ -25,6 +25,7 @@ interface PWAInstallModalProps {
   deferredPrompt: any;
   isStandalone: boolean;
   onInstalled?: () => void;
+  onPromptConsumed?: () => void;
 }
 
 type DeviceCategory = 'android' | 'ios' | 'desktop' | 'qr';
@@ -34,7 +35,8 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   onClose,
   deferredPrompt,
   isStandalone,
-  onInstalled
+  onInstalled,
+  onPromptConsumed
 }) => {
   const [deviceType, setDeviceType] = useState<DeviceCategory>('android');
   const [isInIframe, setIsInIframe] = useState(false);
@@ -43,6 +45,8 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
   const [installing, setInstalling] = useState(false);
   const [currentUrl, setCurrentUrl] = useState('');
   const [promptAvailable, setPromptAvailable] = useState(false);
+  const [swReady, setSwReady] = useState(false);
+  const [qrFailed, setQrFailed] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -65,54 +69,106 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
     // Check iframe
     try {
       setIsInIframe(window.self !== window.top);
-    } catch (e) {
+    } catch {
       setIsInIframe(true);
     }
 
-    const hasPrompt = !!deferredPrompt || !!(window as any).__inans_install_prompt;
-    setPromptAvailable(hasPrompt);
+    const syncPromptState = () => {
+      const hasPrompt = Boolean(deferredPrompt || (window as any).__inans_install_prompt);
+      setPromptAvailable(hasPrompt);
+    };
+    syncPromptState();
+
+    const handlePromptAvailable = () => setPromptAvailable(true);
+    const handleInstalled = () => setPromptAvailable(false);
+    window.addEventListener('beforeinstallprompt', handlePromptAvailable);
+    window.addEventListener('inans-prompt-ready', handlePromptAvailable);
+    window.addEventListener('appinstalled', handleInstalled);
+    window.addEventListener('inans-installed', handleInstalled);
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => setSwReady(Boolean(reg && (reg.active || reg.waiting || reg.installing))))
+        .catch(() => setSwReady(false));
+    } else {
+      setSwReady(false);
+    }
 
     // Get current standalone target URL
     const target = window.location.origin || window.location.href;
     setCurrentUrl(target);
+    setQrFailed(false);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handlePromptAvailable);
+      window.removeEventListener('inans-prompt-ready', handlePromptAvailable);
+      window.removeEventListener('appinstalled', handleInstalled);
+      window.removeEventListener('inans-installed', handleInstalled);
+    };
   }, [isOpen, deferredPrompt]);
 
   // Universal Native Install Trigger (Direct 1-tap browser prompt)
   const handleNativeInstallClick = async () => {
+    if (installing) return;
     const activePrompt = deferredPrompt || (typeof window !== 'undefined' ? (window as any).__inans_install_prompt : null);
-    
-    if (activePrompt) {
+
+    if (activePrompt && typeof activePrompt.prompt === 'function') {
       setInstalling(true);
       try {
         await activePrompt.prompt();
-        const { outcome } = await activePrompt.userChoice;
-        if (outcome === 'accepted') {
+        const choice = await activePrompt.userChoice;
+        if (choice?.outcome === 'accepted') {
           onInstalled?.();
           onClose();
         }
       } catch (err) {
-        console.error("Install prompt error:", err);
+        console.error('Install prompt error:', err);
       } finally {
+        if (typeof window !== 'undefined' && (window as any).__inans_install_prompt === activePrompt) {
+          (window as any).__inans_install_prompt = null;
+        }
+        setPromptAvailable(false);
+        onPromptConsumed?.();
         setInstalling(false);
       }
     } else {
-      // Highlight the step-by-step install guide or copy link cleanly
       setActiveTab(deviceType === 'ios' ? 'ios' : (deviceType === 'desktop' ? 'desktop' : 'android'));
     }
   };
 
   const handleCopyLink = async () => {
+    const urlToCopy = currentUrl || window.location.href;
     try {
-      const urlToCopy = currentUrl || window.location.href;
-      await navigator.clipboard.writeText(urlToCopy);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(urlToCopy);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
-    } catch (err) {
-      console.error('Failed to copy', err);
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = urlToCopy;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (ok) {
+          setCopiedLink(true);
+          setTimeout(() => setCopiedLink(false), 2500);
+        }
+      } catch {
+        // Ignore copy failure in heavily restricted webviews
+      }
     }
   };
 
-  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(currentUrl || window.location.href)}&color=ea580c&bgcolor=ffffff&margin=4`;
+  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(currentUrl || (typeof window !== 'undefined' ? window.location.href : '/'))}&color=ea580c&bgcolor=ffffff&margin=4`;
 
   return (
     <AnimatePresence>
@@ -141,7 +197,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                     src={inansProfile} 
                     alt="inans icon" 
                     className="w-full h-full object-cover rounded-xl"
-                    onError={(e) => { e.currentTarget.src = '/icon-192.jpg'; }}
+                    onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/icon-192.png'; }}
                     referrerPolicy="no-referrer"
                   />
                 </div>
@@ -280,7 +336,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                           <div className="flex-1">
                             <p className="font-bold text-stone-900">Tap Browser Menu (Top-Right)</p>
                             <p className="text-[11px] text-stone-500 mt-0.5">
-                              Tap the <strong>3 vertical dots `⋮`</strong> located at the top-right corner of your browser screen.
+                              Tap the <strong>3 vertical dots (⋮)</strong> located at the top-right corner of your browser screen.
                             </p>
                           </div>
                         </div>
@@ -376,7 +432,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                           <div className="flex-1">
                             <p className="font-bold text-stone-900">Or Open Chrome Menu</p>
                             <p className="text-[11px] text-stone-500 mt-0.5">
-                              Click <strong>Menu `⋮`</strong> → <strong>"Save and Share"</strong> or <strong>"Apps"</strong> → <strong>"Install inans"</strong>.
+                              Click <strong>Menu (⋮)</strong> → <strong>"Save and Share"</strong> or <strong>"Apps"</strong> → <strong>"Install inans"</strong>.
                             </p>
                           </div>
                         </div>
@@ -391,11 +447,18 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
                         Scan with your phone's camera to install directly:
                       </p>
                       <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-2xl border border-stone-200 shadow-sm flex items-center justify-center">
-                        <img 
-                          src={qrCodeUrl} 
-                          alt="QR Code for inans app" 
-                          className="w-full h-full object-contain"
-                        />
+                        {qrFailed ? (
+                          <p className="text-[11px] text-stone-500 px-2 leading-relaxed">
+                            QR preview unavailable right now. Use <strong>Copy App Install URL</strong> below instead.
+                          </p>
+                        ) : (
+                          <img 
+                            src={qrCodeUrl} 
+                            alt="QR Code for inans app" 
+                            className="w-full h-full object-contain"
+                            onError={() => setQrFailed(true)}
+                          />
+                        )}
                       </div>
                       <p className="text-[11px] text-stone-500 leading-relaxed">
                         Instantly opens inans on your phone browser ready to install to your home screen.
@@ -450,7 +513,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({
             <div className="bg-stone-50 px-6 py-3 border-t border-stone-100 flex items-center justify-between text-[11px] text-stone-400 font-sans">
               <span className="flex items-center gap-1">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>PWA ServiceWorker Active</span>
+                <span>{isStandalone ? 'Running in App Mode' : swReady ? 'Offline Shell Ready' : 'Install Ready'}</span>
               </span>
               <button 
                 type="button"
