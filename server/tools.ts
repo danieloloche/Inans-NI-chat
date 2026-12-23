@@ -498,22 +498,7 @@ function stripHtmlAndDecodeEntities(raw: string): string {
     .trim();
 }
 
-function unwrapDuckDuckGoHref(rawHref: string): string {
-  const decoded = decodeBasicXmlEntities(String(rawHref || "")).trim();
-  if (!decoded) return "";
-  try {
-    const normalized = decoded.startsWith("//") ? `https:${decoded}` : decoded;
-    if (normalized.includes("uddg=")) {
-      const parsed = new URL(normalized);
-      const target = parsed.searchParams.get("uddg");
-      if (target && /^https?:\/\//i.test(target)) return target;
-    }
-    if (/^https?:\/\//i.test(normalized)) return normalized;
-  } catch {}
-  return "";
-}
-
-async function fallbackPublicWebSearch(query: string): Promise<{ summary: string; citations: ToolCitation[] }> {
+export async function fallbackPublicWebSearch(query: string): Promise<{ summary: string; citations: ToolCitation[] }> {
   const primaryCitations: ToolCitation[] = [];
   const primarySnippets: string[] = [];
   const secondaryWikiCitations: ToolCitation[] = [];
@@ -533,26 +518,27 @@ async function fallbackPublicWebSearch(query: string): Promise<{ summary: string
   const wantsWikipediaExplicitly = /\b(wikipedia|encyclopedia)\b/i.test(q);
 
   const [
-    ddgHtmlSettled,
+    googleNewsSettled,
     bingSettled,
     hnSettled,
     mdnSettled,
     soSettled,
     githubSettled,
     arxivSettled,
-    crossrefSettled,
+    europePmcSettled,
+    openAlexSettled,
     wikiSettled,
   ] = await Promise.allSettled([
-    fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
-      signal: AbortSignal.timeout(5500),
+    fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`, {
+      signal: AbortSignal.timeout(4800),
       headers: browserUa,
     }).then((r) => (r.ok ? r.text() : "")),
-    fetch(`https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss`, {
-      signal: AbortSignal.timeout(5500),
+    fetch(`https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=en`, {
+      signal: AbortSignal.timeout(4500),
       headers: browserUa,
     }).then((r) => (r.ok ? r.text() : "")),
     fetch(`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(q)}&hitsPerPage=4`, {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(4500),
       headers: apiUa,
     }).then((r) => (r.ok ? r.json() : null)),
     wantsWebDev
@@ -564,24 +550,30 @@ async function fallbackPublicWebSearch(query: string): Promise<{ summary: string
     wantsTechQa
       ? fetch(
           `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encodeURIComponent(q)}&site=stackoverflow&pagesize=3`,
-          { signal: AbortSignal.timeout(4800), headers: apiUa }
+          { signal: AbortSignal.timeout(4500), headers: apiUa }
         ).then((r) => (r.ok ? r.json() : null))
       : Promise.resolve(null),
     wantsRepo
       ? fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&per_page=3`, {
-          signal: AbortSignal.timeout(4800),
+          signal: AbortSignal.timeout(4500),
           headers: apiUa,
         }).then((r) => (r.ok ? r.json() : null))
       : Promise.resolve(null),
     wantsScholarly
       ? fetch(`https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=3`, {
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(4200),
           headers: apiUa,
         }).then((r) => (r.ok ? r.text() : ""))
       : Promise.resolve(""),
     wantsScholarly
-      ? fetch(`https://api.crossref.org/works?query=${encodeURIComponent(q)}&rows=3&mailto=inansdaniel@gmail.com`, {
-          signal: AbortSignal.timeout(5000),
+      ? fetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(q)}&format=json&pageSize=3`, {
+          signal: AbortSignal.timeout(3800),
+          headers: apiUa,
+        }).then((r) => (r.ok ? r.json() : null))
+      : Promise.resolve(null),
+    wantsScholarly
+      ? fetch(`https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=3&mailto=inansdaniel@gmail.com`, {
+          signal: AbortSignal.timeout(2800),
           headers: apiUa,
         }).then((r) => (r.ok ? r.json() : null))
       : Promise.resolve(null),
@@ -591,41 +583,37 @@ async function fallbackPublicWebSearch(query: string): Promise<{ summary: string
     ).then((r) => (r.ok ? r.json() : null)),
   ]);
 
-  // 1. General Organic Live Web Search (DuckDuckGo HTML) — primary non-Wikipedia results first
-  if (ddgHtmlSettled.status === "fulfilled" && typeof ddgHtmlSettled.value === "string" && ddgHtmlSettled.value) {
-    const blocks = ddgHtmlSettled.value.split(/class="[^"]*\bresult__body\b[^"]*"/).slice(1, 12);
-    for (const block of blocks) {
-      const linkMatch = block.match(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
-      const snipMatch = block.match(/class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div)>/);
-      const url = unwrapDuckDuckGoHref(linkMatch?.[1] || "");
-      const title = stripHtmlAndDecodeEntities(linkMatch?.[2] || "");
-      const snippet = stripHtmlAndDecodeEntities(snipMatch?.[1] || "");
-      if (!title || !url || url.includes("duckduckgo.com/y.js")) continue;
-      let domain = "";
-      try {
-        domain = new URL(url).hostname.replace(/^www\./, "");
-      } catch {
-        continue;
+  // 1. Live News Publishers (Google News RSS — English US edition)
+  if (googleNewsSettled.status === "fulfilled" && typeof googleNewsSettled.value === "string" && googleNewsSettled.value) {
+    const itemMatches = googleNewsSettled.value.match(/<item>[\s\S]*?<\/item>/g) || [];
+    for (const block of itemMatches.slice(0, 3)) {
+      const titleMatch = block.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/);
+      const linkMatch = block.match(/<link>([\s\S]*?)<\/link>/);
+      const sourceMatch = block.match(/<source[^>]*url="([^"]+)"[^>]*>([\s\S]*?)<\/source>|<source[^>]*>([\s\S]*?)<\/source>/);
+      const pubMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+      const title = titleMatch ? decodeBasicXmlEntities(titleMatch[1]).replace(/\s+/g, " ").trim() : "";
+      const url = linkMatch ? decodeBasicXmlEntities(linkMatch[1]).trim() : "";
+      const sourceUrl = sourceMatch?.[1] ? decodeBasicXmlEntities(sourceMatch[1]).trim() : "";
+      const sourceName = sourceMatch ? decodeBasicXmlEntities(sourceMatch[2] || sourceMatch[3] || "").trim() : "";
+      const pub = pubMatch ? pubMatch[1].trim() : "";
+      if (title && /^https?:\/\//i.test(url)) {
+        const line = [title, sourceName ? `(${sourceName}${pub ? `, ${pub}` : ""})` : ""].filter(Boolean).join(" ");
+        primarySnippets.push(line);
+        try {
+          const domain = sourceUrl
+            ? new URL(sourceUrl).hostname.replace(/^www\./, "")
+            : new URL(url).hostname.replace(/^www\./, "");
+          primaryCitations.push({
+            title,
+            url,
+            snippet: sourceName ? `${sourceName}${pub ? ` • ${pub}` : ""}` : pub || undefined,
+            domain,
+          });
+        } catch {}
       }
-      const isWikiDomain = domain.endsWith("wikipedia.org");
-      if (isWikiDomain && !wantsWikipediaExplicitly) {
-        if (secondaryWikiCitations.length < 1) {
-          secondaryWikiSnippets.push(`${title}: ${snippet}`);
-          secondaryWikiCitations.push({ title, url, snippet: snippet.slice(0, 220), domain });
-        }
-        continue;
-      }
-      primarySnippets.push(snippet ? `${title} (${domain}): ${snippet}` : `${title} (${domain})`);
-      primaryCitations.push({
-        title,
-        url,
-        snippet: snippet.slice(0, 240) || undefined,
-        domain,
-      });
     }
   }
 
-  // 2. Live News Publishers (Bing News RSS)
   if (bingSettled.status === "fulfilled" && typeof bingSettled.value === "string" && bingSettled.value) {
     const itemMatches = bingSettled.value.match(/<item>[\s\S]*?<\/item>/g) || [];
     for (const block of itemMatches.slice(0, 4)) {
@@ -725,17 +713,42 @@ async function fallbackPublicWebSearch(query: string): Promise<{ summary: string
     }
   }
 
-  if (crossrefSettled.status === "fulfilled" && Array.isArray(crossrefSettled.value?.message?.items)) {
-    for (const it of crossrefSettled.value.message.items.slice(0, 3)) {
-      const title = Array.isArray(it?.title) && it.title[0] ? String(it.title[0]) : "";
-      const url = String(it?.URL || (it?.DOI ? `https://doi.org/${it.DOI}` : ""));
-      if (title && url) {
-        primarySnippets.push(`Scholarly Paper: ${title} (${it.DOI || url})`);
+  if (europePmcSettled.status === "fulfilled" && Array.isArray(europePmcSettled.value?.resultList?.result)) {
+    for (const it of europePmcSettled.value.resultList.result.slice(0, 3)) {
+      const title = stripHtmlAndDecodeEntities(String(it?.title || ""));
+      const doi = it?.doi ? String(it.doi) : "";
+      const url = doi
+        ? `https://doi.org/${doi}`
+        : (it?.source && it?.id ? `https://europepmc.org/article/${it.source}/${it.id}` : "");
+      if (title && /^https?:\/\//i.test(url)) {
+        const venue = it?.journalTitle ? ` — ${it.journalTitle}` : "";
+        const year = it?.pubYear ? `, ${it.pubYear}` : "";
+        primarySnippets.push(`Europe PMC Research: ${title}${venue}${year} (${url})`);
         try {
           primaryCitations.push({
             title,
             url,
-            snippet: it?.["container-title"]?.[0] ? String(it["container-title"][0]) : undefined,
+            snippet: [it?.journalTitle, it?.pubYear].filter(Boolean).join(" • ") || undefined,
+            domain: new URL(url).hostname.replace(/^www\./, ""),
+          });
+        } catch {}
+      }
+    }
+  }
+
+  if (openAlexSettled.status === "fulfilled" && Array.isArray(openAlexSettled.value?.results)) {
+    for (const it of openAlexSettled.value.results.slice(0, 3)) {
+      const title = String(it?.title || it?.display_name || "").trim();
+      const url = String(it?.doi || it?.primary_location?.landing_page_url || it?.id || "").trim();
+      if (title && /^https?:\/\//i.test(url)) {
+        const year = it?.publication_year ? `, ${it.publication_year}` : "";
+        const venue = it?.primary_location?.source?.display_name ? ` — ${it.primary_location.source.display_name}` : "";
+        primarySnippets.push(`Scholarly Paper: ${title}${venue}${year} (${url})`);
+        try {
+          primaryCitations.push({
+            title,
+            url,
+            snippet: [it?.primary_location?.source?.display_name, it?.publication_year].filter(Boolean).join(" • ") || undefined,
             domain: new URL(url).hostname.replace(/^www\./, ""),
           });
         } catch {}
@@ -1145,9 +1158,9 @@ Respond in clean JSON format matching this schema:
         'Sub-pixel rendering and responsive coordinate space'
       ];
     } else if (/tree|graph|search|sort|algorithm|hash|dijkstra|complexity/i.test(lowerTopic)) {
-      authority = 'Algorithms & Computational Complexity Archive';
-      sourceType = 'academic';
-      url = 'https://en.wikipedia.org/wiki/Algorithm';
+      authority = 'NIST Dictionary of Algorithms and Data Structures';
+      sourceType = 'standards';
+      url = 'https://xlinux.nist.gov/dads/';
       specs = [
         'Deterministic algorithmic computational bounds',
         'Asymptotic time complexity: O(log n) to O(n log n)',

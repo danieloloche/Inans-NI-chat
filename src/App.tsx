@@ -9,6 +9,17 @@ import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { io, Socket } from 'socket.io-client';
+
+const SOCKET_CLIENT_OPTIONS = {
+  path: '/socket.io/',
+  withCredentials: true,
+  transports: ['polling', 'websocket'] as ('polling' | 'websocket')[],
+  reconnection: true,
+  reconnectionAttempts: 8,
+  reconnectionDelay: 800,
+  reconnectionDelayMax: 4000,
+  timeout: 15000,
+};
 import { Affirmation, getDailyAffirmation } from './data/affirmations';
 import { AffirmationsModal } from './components/AffirmationsModal';
 import { DailyAffirmationBanner } from './components/DailyAffirmationBanner';
@@ -38,7 +49,7 @@ import { TaskStepsChecklist } from './components/TaskStepsChecklist';
 import { WorkspaceConfirmModal } from './components/WorkspaceConfirmModal';
 import { ModelPresetId } from './three/proceduralModels';
 import { MessageReactions } from './components/MessageReactions';
-import { LiveVoiceCompanion, LiveVoiceTranscriptItem } from './components/LiveVoiceCompanion';
+import { LiveVoiceCompanion, LiveVoiceTranscriptItem, LiveVoiceActivity } from './components/LiveVoiceCompanion';
 import { getTimeGreeting, resolveVoiceProfile } from './data/voiceProfiles';
 import { COGNITIVE_MODES, CognitiveMode, getSystemInstruction, buildLiveVoiceUserContext } from './data/intelligence';
 import { ToolInvocation, ActiveToolsConfig, Message, TaskStep, FileAttachment, ChatSession, ImplantedMemory, KnowledgeMemory, JobSourceId, UserProfile, PhoneActionPayload, InansAppActionPayload, VisualFeedbackPayload, VisualFeedbackStatusState, WorkspaceFileEntry, AutomationRule, PluginIntegration, WorkspacePendingConfirmation } from './types';
@@ -1288,6 +1299,7 @@ export default function App() {
   const liveVoiceSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isLiveSpeaking, setIsLiveSpeaking] = useState(false);
   const [voiceTranscripts, setVoiceTranscripts] = useState<LiveVoiceTranscriptItem[]>([]);
+  const [voiceActivity, setVoiceActivity] = useState<LiveVoiceActivity | null>(null);
   const [voiceLanguage, setVoiceLanguage] = useState<string>('English');
   const voiceLanguageRef = useRef<string>('English');
   useEffect(() => {
@@ -2268,7 +2280,7 @@ export default function App() {
 
   useEffect(() => {
     // Initialize Socket.io
-    socketRef.current = io();
+    socketRef.current = io(SOCKET_CLIENT_OPTIONS);
     
     socketRef.current.on('receive_message', (data: any) => {
       setLiveMessages((prev) => [...prev, {
@@ -2568,7 +2580,7 @@ export default function App() {
       if (voiceAttemptIdRef.current !== attemptId) return;
 
       if (!socketRef.current) {
-        socketRef.current = io();
+        socketRef.current = io(SOCKET_CLIENT_OPTIONS);
       } else if (socketRef.current.disconnected) {
         socketRef.current.connect();
       }
@@ -2581,6 +2593,8 @@ export default function App() {
       socket.off('voice_disconnected');
       socket.off('voice_error');
       socket.off('voice_language_updated');
+      socket.off('voice_activity');
+      socket.off('voice_mode_updated');
       socket.off('client_app_action');
 
       socket.on('client_app_action', handleClientAppAction);
@@ -2594,8 +2608,28 @@ export default function App() {
           setVoiceLanguage(info.preferredLanguage);
         }
         setVoiceStatus('Listening...');
+        setVoiceActivity({ state: 'listening', label: 'Listening...' });
         startVisualizerLoop();
         startMicCapture(attemptId);
+      });
+
+      socket.on('voice_activity', (evt?: LiveVoiceActivity) => {
+        if (voiceAttemptIdRef.current !== attemptId || !evt?.state) return;
+        setVoiceActivity(evt);
+        if (!isPlayingRef.current && !isMicMutedRef.current) {
+          if (evt.state === 'tool_running' || evt.state === 'thinking') {
+            setVoiceStatus(evt.label || 'Thinking...');
+          } else if (evt.state === 'listening') {
+            setVoiceStatus('Listening...');
+          }
+        }
+      });
+
+      socket.on('voice_mode_updated', (evt?: { cognitiveMode?: CognitiveMode }) => {
+        if (voiceAttemptIdRef.current !== attemptId) return;
+        if (evt?.cognitiveMode && COGNITIVE_MODES.some((m) => m.id === evt.cognitiveMode)) {
+          setCognitiveMode(evt.cognitiveMode);
+        }
       });
 
       socket.on('voice_language_updated', (evt?: { language?: string }) => {
@@ -2743,6 +2777,46 @@ export default function App() {
   const handleSendVoiceVideoFrame = (base64Jpeg: string) => {
     if (!base64Jpeg) return;
     socketRef.current?.emit("voice_video_input", base64Jpeg);
+  };
+
+  const handleInterruptVoiceSpeaking = () => {
+    audioQueueRef.current = [];
+    isPlayingRef.current = false;
+    setIsLiveSpeaking(false);
+    setVoiceVolume(0);
+    activeSourcesRef.current.forEach((source) => {
+      try { source.onended = null; } catch {}
+      try { source.stop(); } catch {}
+      try { source.disconnect(); } catch {}
+    });
+    activeSourcesRef.current = [];
+    nextPlayTimeRef.current = 0;
+    setVoiceActivity({ state: 'listening', label: 'Listening...' });
+    setVoiceStatus('Listening...');
+    socketRef.current?.emit('voice_interrupt');
+  };
+
+  const handleSelectVoiceMode = (nextMode: CognitiveMode) => {
+    setCognitiveMode(nextMode);
+    if (isVoiceActiveRef.current) {
+      socketRef.current?.emit('set_voice_mode', { cognitiveMode: nextMode });
+    }
+  };
+
+  const handleSaveVoiceTranscriptToChat = (items: LiveVoiceTranscriptItem[]) => {
+    if (!items || items.length === 0) return;
+    const formatted = items
+      .map((item) => `**${item.role === 'user' ? 'You' : 'Inans'}:** ${item.text.trim()}`)
+      .join('\n\n');
+    const summaryMessage: Message = {
+      id: `voice-recap-${Date.now()}`,
+      role: 'model',
+      text: `**Live Voice Recap**\n\n${formatted}`,
+      timestamp: new Date(),
+      mood: 'calm',
+    };
+    setMessages((prev) => [...prev, summaryMessage]);
+    setMode('private');
   };
 
   const startMicCapture = async (attemptId: number) => {
@@ -2924,6 +2998,7 @@ export default function App() {
     setVoiceFrequencies([]);
     setResonance(0);
     setVoiceStatus(preserveErrorString || '');
+    setVoiceActivity(null);
 
     socketRef.current?.emit("stop_voice");
     if (socketRef.current) {
@@ -2931,6 +3006,9 @@ export default function App() {
       socketRef.current.off('voice_audio');
       socketRef.current.off('voice_interrupted');
       socketRef.current.off('voice_transcript');
+      socketRef.current.off('voice_activity');
+      socketRef.current.off('voice_mode_updated');
+      socketRef.current.off('voice_language_updated');
       socketRef.current.off('voice_disconnected');
       socketRef.current.off('voice_error');
     }
@@ -3566,7 +3644,7 @@ export default function App() {
       activeRequestIdRef.current = requestId;
 
       if (!socketRef.current) {
-        socketRef.current = io();
+        socketRef.current = io(SOCKET_CLIENT_OPTIONS);
       } else if (!socketRef.current.connected) {
         socketRef.current.connect();
       }
@@ -3574,10 +3652,31 @@ export default function App() {
       if (socketRef.current) {
         const sock = socketRef.current;
         let settled = false;
+        let fallbackStarted = false;
+        let fallbackAbort: AbortController | null = null;
         let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+        let firstResponseTimer: ReturnType<typeof setTimeout> | null = null;
         let connectErrorCount = 0;
 
+        const clearFirstResponseTimer = () => {
+          if (firstResponseTimer) {
+            clearTimeout(firstResponseTimer);
+            firstResponseTimer = null;
+          }
+        };
+
+        const buildSlimHistory = () =>
+          historyMessages
+            .filter(m => !m.id.startsWith('model-error-'))
+            .slice(-18)
+            .map(m => ({
+              role: m.role,
+              text: (m.text || '').slice(0, 6000),
+              ...(m.generatedImages && m.generatedImages.length > 0 ? { generatedImages: ['cached'] } : {})
+            }));
+
         const detachStreamListeners = () => {
+          clearFirstResponseTimer();
           if (watchdogTimer) {
             clearTimeout(watchdogTimer);
             watchdogTimer = null;
@@ -3602,6 +3701,10 @@ export default function App() {
           settled = true;
           isLoadingRef.current = false;
           setIsLoading(false);
+          if (fallbackAbort) {
+            try { fallbackAbort.abort(); } catch {}
+            fallbackAbort = null;
+          }
           detachStreamListeners();
           try {
             sock.emit("cancel_private_message", { requestId });
@@ -3663,6 +3766,8 @@ export default function App() {
             displayMessage = "⚠️ **Missing API Key**\n\nNo Gemini API key was found on the server. Please open **Settings > Secrets** and configure a valid **GEMINI_API_KEY**.";
           } else if (errMsg && errMsg.includes("INVALID_ARGUMENT")) {
             displayMessage = "I needed to re-sync that turn cleanly. Please send your message once more and I'll jump right back in! 🌿";
+          } else if (errMsg && /xhr poll error|websocket error|network error|failed to fetch|cross-origin socket|unable to reach/i.test(errMsg)) {
+            displayMessage = "I couldn't reach the live server right now. Check your connection (or reload the page if the app was just updated) and try sending again.";
           } else if (errMsg) {
             displayMessage = `I encountered a momentary issue processing that request (${errMsg}). Please try again in just a moment! 🌿`;
           }
@@ -3714,16 +3819,119 @@ export default function App() {
           }, timeoutMs);
         };
 
+        const tryHttpChatFallback = async (reason: string) => {
+          if (settled || fallbackStarted || fullText.trim().length > 0) return;
+          fallbackStarted = true;
+          detachStreamListeners();
+          const controller = new AbortController();
+          fallbackAbort = controller;
+          cancelActiveStreamRef.current = cancelStreamCleanly;
+
+          try {
+            const resp = await fetch('/api/private-chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              signal: controller.signal,
+              body: JSON.stringify({
+                messageText: effectiveText,
+                history: buildSlimHistory(),
+                systemInstruction: getSystemInstruction(
+                  cognitiveMode,
+                  userName,
+                  effectiveText,
+                  getImplantedMemoriesPromptContext('', userProfile),
+                  userProfile
+                ),
+              }),
+            });
+
+            if (settled) return;
+            const rawText = await resp.text();
+            let parsed: { text?: string; error?: string } | null = null;
+            try {
+              parsed = JSON.parse(rawText);
+            } catch {}
+
+            if (!resp.ok || !parsed?.text) {
+              failStreamGracefully(parsed?.error || reason || 'Unable to reach the server right now.');
+              return;
+            }
+
+            settled = true;
+            isLoadingRef.current = false;
+            setIsLoading(false);
+            if (activeRequestIdRef.current === requestId) {
+              cancelActiveStreamRef.current = null;
+            }
+
+            const finalRaw = parsed.text;
+            const finalMoodMatch = finalRaw.match(/\[MOOD:\s*([^\]]+)\]/i);
+            const detectedMood = finalMoodMatch ? finalMoodMatch[1].trim().toLowerCase() : undefined;
+            const finalDisplayText = finalRaw.replace(/\[MOOD:\s*[^\]]+\]/gi, '').trim();
+
+            if (detectedMood) {
+              setCurrentMood(detectedMood);
+            }
+
+            const updatedMessages = messagesRef.current.map(msg => {
+              if (msg.id === userMessageId) {
+                return {
+                  ...msg,
+                  hasUploadError: false,
+                  isRetrying: false,
+                  attachments: msg.attachments?.map(att => ({ ...att, status: 'uploaded' as const }))
+                };
+              }
+              if (msg.id === modelMessageId) {
+                return {
+                  ...msg,
+                  text: finalDisplayText || msg.text,
+                  ...(detectedMood ? { mood: detectedMood } : {}),
+                  isGeneratingImage: false,
+                };
+              }
+              return msg;
+            });
+            messagesRef.current = updatedMessages;
+            setMessages(updatedMessages);
+            persistCurrentSessionToHistory(updatedMessages, currentSessionIdRef.current);
+
+            if (finalDisplayText) {
+              void speakMessage(finalDisplayText, modelMessageId, { mood: detectedMood });
+            }
+
+            if (detectedMood) {
+              const updatedMoods = [...moodHistoryRef.current, { timestamp: new Date().toISOString(), mood: detectedMood }].slice(-55);
+              moodHistoryRef.current = updatedMoods;
+              setMoodHistory(updatedMoods);
+              try { localStorage.setItem('inans_mood_history', JSON.stringify(updatedMoods)); } catch {}
+              syncProfileStateToCloud({ moodHistory: updatedMoods });
+            }
+          } catch (fbErr: any) {
+            if (settled || fbErr?.name === 'AbortError') return;
+            failStreamGracefully(fbErr?.message || reason || 'Unable to reach the server right now.');
+          } finally {
+            if (fallbackAbort === controller) fallbackAbort = null;
+          }
+        };
+
         const onConnectError = (connErr: any) => {
+          if (sock.connected || settled || fallbackStarted) return;
           connectErrorCount += 1;
-          if (connectErrorCount >= 3 && !sock.connected) {
-            failStreamGracefully(connErr?.message || "Unable to reach the server connection.");
+          if (connectErrorCount >= 2) {
+            void tryHttpChatFallback(connErr?.message || "Unable to reach the server connection.");
           }
         };
 
         detachStreamListeners();
         cancelActiveStreamRef.current = cancelStreamCleanly;
         armWatchdog(75000);
+        if (!isImageReq && attachmentsToSend.length === 0 && !visualFeedback) {
+          firstResponseTimer = setTimeout(() => {
+            void tryHttpChatFallback("Live stream stalled before responding.");
+          }, 16000);
+        }
         sock.on("connect_error", onConnectError);
 
         sock.on("visual_feedback_status", (statusEvt: VisualFeedbackStatusState) => {
@@ -3748,6 +3956,7 @@ export default function App() {
 
         sock.on("tool_start", (toolData: { id: string; tool: any; label: string; queryOrInput?: string; requestId?: string }) => {
           if (settled || (toolData?.requestId && toolData.requestId !== requestId)) return;
+          clearFirstResponseTimer();
           armWatchdog(90000);
           setMessages(prev => prev.map(msg => {
             if (msg.id === modelMessageId) {
@@ -3767,6 +3976,7 @@ export default function App() {
 
         sock.on("tool_result", (toolResult: ToolInvocation & { requestId?: string }) => {
           if (settled || (toolResult?.requestId && toolResult.requestId !== requestId)) return;
+          clearFirstResponseTimer();
           armWatchdog(75000);
           appendFunctionCallLog({
             id: toolResult.id || `log-${Date.now()}`,
@@ -3798,6 +4008,7 @@ export default function App() {
         sock.on("private_message_chunk", (chunk: { requestId?: string; heartbeat?: boolean; text?: string; thoughtDelta?: string; thoughts?: string; thoughtReset?: boolean; taskSteps?: TaskStep[]; isDone?: boolean; done?: boolean; toolsUsed?: ToolInvocation[]; citations?: any[]; generatedImages?: string[]; isGeneratingImage?: boolean; imagePrompt?: string; }) => {
           if (settled) return;
           if (chunk?.requestId && chunk.requestId !== requestId) return;
+          clearFirstResponseTimer();
           armWatchdog(75000);
           if (chunk?.heartbeat) return;
 
@@ -4012,21 +4223,19 @@ export default function App() {
             const connectWaitTimer = setTimeout(() => {
               sock.off("connect", onReady);
               resolve();
-            }, 4000);
+            }, 3500);
             sock.on("connect", onReady);
           });
         }
 
-        if (settled) return;
+        if (settled || fallbackStarted) return;
 
-        const slimHistory = historyMessages
-          .filter(m => !m.id.startsWith('model-error-'))
-          .slice(-18)
-          .map(m => ({
-            role: m.role,
-            text: (m.text || '').slice(0, 6000),
-            ...(m.generatedImages && m.generatedImages.length > 0 ? { generatedImages: ['cached'] } : {})
-          }));
+        if (!sock.connected) {
+          await tryHttpChatFallback("Unable to reach the live server right now.");
+          return;
+        }
+
+        const slimHistory = buildSlimHistory();
 
         const combinedWorkspaceFiles: WorkspaceFileEntry[] = [
           ...workspaceFilesRef.current,
@@ -6251,21 +6460,26 @@ export default function App() {
             <LiveVoiceCompanion
               isVoiceActive={isVoiceActive}
               voiceStatus={voiceStatus}
+              voiceActivity={voiceActivity}
               voiceVolume={voiceVolume}
               voiceFrequencies={voiceFrequencies}
               resonance={resonance}
               isMicMuted={isMicMuted}
               isSpeaking={isSpeaking || isLiveSpeaking}
               selectedVoice={selectedGeminiVoice}
+              cognitiveMode={cognitiveMode}
               transcripts={voiceTranscripts}
               onToggleMute={() => setIsMicMuted(!isMicMuted)}
               onStartVoice={(voiceName) => startVoiceSession(voiceName)}
               onStopVoice={() => stopVoiceSession('', false)}
+              onInterruptSpeaking={handleInterruptVoiceSpeaking}
               onSelectVoice={(voiceName) => {
                 applyVoicePersonaChange(voiceName, { restartLiveIfActive: true, delayLiveMs: 0 });
               }}
+              onSelectMode={handleSelectVoiceMode}
               onSendTextInput={handleSendVoiceTextInput}
               onSendVideoFrame={handleSendVoiceVideoFrame}
+              onSaveTranscriptToChat={handleSaveVoiceTranscriptToChat}
               onBackToChat={() => setMode('private')}
             />
           )}

@@ -711,8 +711,16 @@ export function buildLiveVoiceUserContext(
   if (implantedMemoriesContext) {
     parts.push(implantedMemoriesContext.slice(0, 1600));
   }
-  parts.push('Spoken delivery rule: vary phrasing and cadence naturally across casual, warm, analytical, and creative topics; never speak, spell out, or narrate emojis or symbol names aloud.');
+  parts.push(
+    [
+      'Spoken delivery rules:',
+      '- Sound genuinely human, warm, clear, and unhurried—vary rhythm and phrasing naturally across casual, thoughtful, analytical, and creative turns.',
+      '- Keep typical replies concise and easy to listen to (1–3 crisp sentences). For complex walkthroughs, give the main point first and guide one step at a time, pausing naturally so the user can jump in.',
+      '- When interrupted, drop the previous point immediately and respond directly to what the user just said without apologizing excessively or repeating what they already heard.',
+      '- Never speak, spell out, or narrate markdown symbols, asterisks, brackets, emojis, raw URLs, or internal tool names.',
+      '- When camera or screen frames are shared, comment strictly on what is genuinely visible, point directly to the relevant detail, and say honestly if something is blurry or too small to read.',
+    ].join('\n')
+  );
   parts.push(getMasterDirectoryPromptContext(recentTopicHint || 'master directory'));
   return parts.join('\n');
 }
-

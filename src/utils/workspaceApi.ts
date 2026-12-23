@@ -2,6 +2,8 @@ import type {
   WorkspaceCalendarEventItem,
   WorkspaceContactItem,
   WorkspaceGmailItem,
+  WorkspaceMeetSpaceItem,
+  WorkspaceTaskItem,
 } from '../types';
 
 function decodeBase64Url(encoded?: string): string {
@@ -353,4 +355,117 @@ export async function createGoogleContactConfirmed(
     body: JSON.stringify(body),
   });
   return formatPerson(person);
+}
+
+// ============================================================================
+// GOOGLE TASKS REST API (MUTATIONS — CONFIRMATION REQUIRED)
+// ============================================================================
+
+/**
+ * MUST ONLY BE CALLED AFTER EXPLICIT USER CONFIRMATION IN UI MODAL/CARD!
+ */
+export async function createGoogleTaskConfirmed(
+  accessToken: string,
+  params: { taskListId?: string; title: string; notes?: string; dueIso?: string }
+): Promise<WorkspaceTaskItem> {
+  const listId = encodeURIComponent(params.taskListId || '@default');
+  const body: Record<string, any> = { title: params.title.trim() };
+  if (params.notes?.trim()) body.notes = params.notes.trim();
+  if (params.dueIso?.trim()) {
+    const dt = new Date(params.dueIso.trim());
+    if (!Number.isNaN(dt.getTime())) body.due = dt.toISOString();
+  }
+  const task = await googleFetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${listId}/tasks`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }
+  );
+  return {
+    id: task.id,
+    taskListId: params.taskListId || '@default',
+    title: task.title || params.title,
+    notes: task.notes || '',
+    due: task.due || '',
+    status: task.status === 'completed' ? 'completed' : 'needsAction',
+  };
+}
+
+/**
+ * MUST ONLY BE CALLED AFTER EXPLICIT USER CONFIRMATION IN UI MODAL/CARD!
+ */
+export async function updateGoogleTaskStatusConfirmed(
+  accessToken: string,
+  params: { taskListId?: string; taskId: string; status: 'needsAction' | 'completed' }
+): Promise<WorkspaceTaskItem> {
+  const listId = encodeURIComponent(params.taskListId || '@default');
+  const taskId = encodeURIComponent(params.taskId);
+  const task = await googleFetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${listId}/tasks/${taskId}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        status: params.status,
+        completed: params.status === 'completed' ? new Date().toISOString() : null,
+      }),
+    }
+  );
+  return {
+    id: task.id || params.taskId,
+    taskListId: params.taskListId || '@default',
+    title: task.title || '',
+    notes: task.notes || '',
+    due: task.due || '',
+    status: task.status === 'completed' ? 'completed' : 'needsAction',
+  };
+}
+
+/**
+ * MUST ONLY BE CALLED AFTER EXPLICIT USER CONFIRMATION IN UI MODAL/CARD!
+ */
+export async function deleteGoogleTaskConfirmed(
+  accessToken: string,
+  params: { taskListId?: string; taskId: string }
+): Promise<void> {
+  const listId = encodeURIComponent(params.taskListId || '@default');
+  const taskId = encodeURIComponent(params.taskId);
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${listId}/tasks/${taskId}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!res.ok && res.status !== 204) {
+    throw new Error(`Task delete failed (HTTP ${res.status})`);
+  }
+}
+
+// ============================================================================
+// GOOGLE MEET REST API (MUTATIONS — CONFIRMATION REQUIRED)
+// ============================================================================
+
+/**
+ * MUST ONLY BE CALLED AFTER EXPLICIT USER CONFIRMATION IN UI MODAL/CARD!
+ */
+export async function createGoogleMeetSpaceConfirmed(
+  accessToken: string,
+  params: { accessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED' } = {}
+): Promise<WorkspaceMeetSpaceItem> {
+  const body = params.accessType
+    ? { config: { accessType: params.accessType } }
+    : {};
+  const space = await googleFetch('https://meet.googleapis.com/v2/spaces', accessToken, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  return {
+    name: String(space?.name || ''),
+    meetingUri: String(space?.meetingUri || ''),
+    meetingCode: String(space?.meetingCode || ''),
+    accessType: space?.config?.accessType ? String(space.config.accessType) : undefined,
+  };
 }

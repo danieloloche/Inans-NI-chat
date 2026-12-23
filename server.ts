@@ -38,6 +38,14 @@ import {
   executeGmailReadServer,
   executeCalendarReadServer,
   executeContactsReadServer,
+  executeDriveListServer,
+  executeDocReadServer,
+  executeSheetReadServer,
+  executeSlidesReadServer,
+  executeTasksReadServer,
+  executeFormReadServer,
+  executeMeetLookupServer,
+  executeClassroomReadServer,
   invokePluginEndpoint,
   executeComputerUseAction,
   fetchLiveWeather,
@@ -362,13 +370,43 @@ async function startServer() {
     allowRequest: (req, callback) => {
       const origin = req.headers.origin;
       if (!origin) return callback(null, true);
+
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      if (secFetchSite === 'same-origin') {
+        return callback(null, true);
+      }
+
+      const normalizeHost = (raw: string): string =>
+        raw.trim().toLowerCase().replace(/:(80|443)$/, '');
+
       try {
-        const originHost = new URL(origin).host.toLowerCase();
-        const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
-        const reqHost = forwardedHost || String(req.headers.host || '').trim().toLowerCase();
-        if (reqHost && originHost === reqHost) {
+        const originHost = normalizeHost(new URL(origin).host);
+        const candidates = new Set<string>();
+
+        const addHeaderHosts = (value: unknown) => {
+          const text = Array.isArray(value) ? value.join(',') : String(value || '');
+          for (const entry of text.split(',')) {
+            const norm = normalizeHost(entry);
+            if (norm) candidates.add(norm);
+          }
+        };
+
+        addHeaderHosts(req.headers['x-forwarded-host']);
+        addHeaderHosts(req.headers['x-original-host']);
+        addHeaderHosts(req.headers.host);
+
+        for (const envUrl of [process.env.APP_URL, process.env.PUBLIC_URL]) {
+          if (!envUrl) continue;
+          try {
+            const norm = normalizeHost(new URL(envUrl).host);
+            if (norm) candidates.add(norm);
+          } catch {}
+        }
+
+        if (originHost && candidates.has(originHost)) {
           return callback(null, true);
         }
+        console.warn(`[Socket.IO] Blocked cross-origin request origin=${originHost} hosts=${Array.from(candidates).join(',')}`);
       } catch {}
       return callback("Cross-origin socket connection rejected", false);
     },
@@ -645,6 +683,86 @@ async function startServer() {
       buildId: getServerBuildInfo().buildId,
       status: healthInfo.status
     });
+  });
+
+  // Reliable HTTP fallback for private chat when Socket.IO polling/WebSockets are blocked or briefly unavailable
+  app.post("/api/private-chat", async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      return res.status(500).json({ error: "GEMINI_API_KEY is not configured on the server" });
+    }
+
+    const rawMessage = typeof req.body?.messageText === "string"
+      ? req.body.messageText.trim()
+      : (typeof req.body?.message === "string" ? req.body.message.trim() : "");
+    if (!rawMessage) {
+      return res.status(400).json({ error: "Please enter a message to send." });
+    }
+    const messageText = rawMessage.slice(0, 12000);
+
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-18) : [];
+    const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+    for (const turn of rawHistory) {
+      if (!turn || typeof turn.text !== "string" || !turn.text.trim()) continue;
+      const role: "user" | "model" = turn.role === "model" ? "model" : "user";
+      const text = turn.text.trim().slice(0, 6000);
+      if (contents.length > 0 && contents[contents.length - 1].role === role) {
+        contents[contents.length - 1].parts[0].text += `\n\n${text}`;
+      } else {
+        contents.push({ role, parts: [{ text }] });
+      }
+    }
+    if (contents.length > 0 && contents[contents.length - 1].role === "user") {
+      contents[contents.length - 1].parts[0].text += `\n\n${messageText}`;
+    } else {
+      contents.push({ role: "user", parts: [{ text: messageText }] });
+    }
+
+    const rawSysInst = typeof req.body?.systemInstruction === "string"
+      ? req.body.systemInstruction.trim().slice(0, 40000)
+      : "You are Inans, a deeply kind, clear, and thoughtful companion.";
+    const systemInstruction = injectInternalCognitiveCore(rawSysInst, true);
+
+    const ai = getSharedGeminiClient(apiKey, true);
+    const modelsToTry = getResilientModelChain(
+      [BRAIN_MODELS.fastText, BRAIN_MODELS.frontierText],
+      apiKey
+    );
+
+    let lastErr: any = null;
+    for (const modelName of modelsToTry) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const cfg: any = { systemInstruction };
+        if (modelName.startsWith("gemini-4-")) {
+          cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: modelName,
+            contents,
+            config: cfg,
+          }),
+          new Promise<never>((_, rej) => {
+            timer = setTimeout(() => rej(new Error(`Fallback chat (${modelName}) timed out`)), 18000);
+          }),
+        ]);
+        const text = typeof response?.text === "string" ? response.text.trim() : "";
+        if (text) {
+          recentApiRequestsCount++;
+          return res.json({ text, model: modelName });
+        }
+      } catch (err: any) {
+        lastErr = err;
+        recordDailyQuotaIfApplicable(modelName, err, apiKey);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    const errMsg = String(lastErr?.message || "Unable to complete response right now");
+    const statusCode = /429|RESOURCE_EXHAUSTED|quota/i.test(errMsg) ? 429 : 502;
+    return res.status(statusCode).json({ error: errMsg });
   });
 
   // Creator Overseer authentication (ADMIN_PIN secret takes precedence; otherwise one-time first-run passkey claim)
@@ -2285,21 +2403,29 @@ Return ONLY a JSON object:
   });
 
   app.post("/api/tools/finance", async (req, res) => {
-    const queryType = req.body?.queryType === "crypto" ? "crypto" : "currency";
     const rawFrom =
       typeof req.body?.fromSymbol === "string" && req.body.fromSymbol.trim()
         ? req.body.fromSymbol.trim()
-        : typeof req.body?.symbol === "string" && req.body.symbol.trim()
-          ? req.body.symbol.trim()
-          : queryType === "crypto"
-            ? "BTC"
-            : "USD";
+        : typeof req.body?.from === "string" && req.body.from.trim()
+          ? req.body.from.trim()
+          : typeof req.body?.symbol === "string" && req.body.symbol.trim()
+            ? req.body.symbol.trim()
+            : req.body?.queryType === "crypto"
+              ? "BTC"
+              : "USD";
+    const upperFrom = rawFrom.toUpperCase();
+    const KNOWN_CRYPTO = new Set(["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "MATIC", "DOT", "LINK", "LTC", "PEPE", "SHIB", "BITCOIN", "ETHEREUM", "SOLANA"]);
+    const queryType = req.body?.queryType === "crypto" || (!req.body?.queryType && KNOWN_CRYPTO.has(upperFrom))
+      ? "crypto"
+      : "currency";
     const toSymbol =
       typeof req.body?.toSymbol === "string" && req.body.toSymbol.trim()
         ? req.body.toSymbol.trim()
-        : queryType === "crypto"
-          ? "USD"
-          : "EUR";
+        : typeof req.body?.to === "string" && req.body.to.trim()
+          ? req.body.to.trim()
+          : queryType === "crypto"
+            ? "USD"
+            : "EUR";
     const amount = typeof req.body?.amount === "number" ? req.body.amount : 1;
     try {
       return res.json(await fetchFinanceQuote({ queryType, fromSymbol: rawFrom, toSymbol, amount }));
@@ -2310,11 +2436,17 @@ Return ONLY a JSON object:
 
   app.post("/api/tools/world-clock", (req, res) => {
     try {
-      const locations = Array.isArray(req.body?.locations)
+      const locations = Array.isArray(req.body?.locations) && req.body.locations.length > 0
         ? req.body.locations.map(String)
-        : typeof req.body?.timezone === "string" && req.body.timezone.trim()
-          ? [req.body.timezone.trim()]
-          : ["UTC"];
+        : Array.isArray(req.body?.targetTimeZones) && req.body.targetTimeZones.length > 0
+          ? req.body.targetTimeZones.map(String)
+          : typeof req.body?.timezone === "string" && req.body.timezone.trim()
+            ? [req.body.timezone.trim()]
+            : typeof req.body?.location === "string" && req.body.location.trim()
+              ? [req.body.location.trim()]
+              : typeof req.body?.query === "string" && req.body.query.trim()
+                ? [req.body.query.trim()]
+                : ["UTC"];
       const sourceTime = typeof req.body?.sourceTime === "string" ? req.body.sourceTime : undefined;
       const sourceLocation = typeof req.body?.sourceLocation === "string" ? req.body.sourceLocation : undefined;
       return res.json(computeWorldClockAndTimezone({ locations, sourceTime, sourceLocation }));
@@ -2346,12 +2478,13 @@ Return ONLY a JSON object:
   });
 
   app.post("/api/tools/knowledge", async (req, res) => {
-    const mode = req.body?.mode === "news_headlines" ? "news_headlines" : "wikipedia";
+    const rawMode = String(req.body?.mode || "").toLowerCase().trim();
+    const mode = rawMode === "news_headlines" || rawMode === "headlines" ? "news_headlines" : "wikipedia";
     try {
       return res.json(await lookupWikipediaOrHeadlines({
         mode,
         query: typeof req.body?.query === "string" ? req.body.query : undefined,
-        topic: req.body?.topic,
+        topic: typeof req.body?.topic === "string" ? req.body.topic as any : undefined,
         maxResults: typeof req.body?.maxResults === "number" ? req.body.maxResults : 6,
       }));
     } catch (err: any) {
@@ -2496,6 +2629,115 @@ Return ONLY a JSON object:
       return res.json(result);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Contacts request failed" });
+    }
+  });
+
+  app.post("/api/workspace/drive", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeDriveListServer(token, {
+        query: typeof req.body?.query === "string" ? req.body.query : undefined,
+        mimeType: typeof req.body?.mimeType === "string" ? req.body.mimeType : undefined,
+        maxResults: typeof req.body?.maxResults === "number" ? req.body.maxResults : undefined,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Drive request failed" });
+    }
+  });
+
+  app.post("/api/workspace/docs", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeDocReadServer(token, String(req.body?.documentId || ""));
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Docs request failed" });
+    }
+  });
+
+  app.post("/api/workspace/sheets", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeSheetReadServer(
+        token,
+        String(req.body?.spreadsheetId || ""),
+        typeof req.body?.range === "string" ? req.body.range : undefined
+      );
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Sheets request failed" });
+    }
+  });
+
+  app.post("/api/workspace/slides", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeSlidesReadServer(token, String(req.body?.presentationId || ""));
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Slides request failed" });
+    }
+  });
+
+  app.post("/api/workspace/tasks", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const action = String(req.body?.action || "list").toLowerCase();
+      if (action === "create" || action === "update" || action === "complete" || action === "delete") {
+        return res.json({
+          action,
+          requiresConfirmation: true,
+          authMessage: "Google Tasks changes require explicit user confirmation in the browser UI.",
+        });
+      }
+      const result = await executeTasksReadServer(token, {
+        taskListId: typeof req.body?.taskListId === "string" ? req.body.taskListId : undefined,
+        showCompleted: Boolean(req.body?.showCompleted),
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Tasks request failed" });
+    }
+  });
+
+  app.post("/api/workspace/forms", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeFormReadServer(token, String(req.body?.formId || ""));
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Forms request failed" });
+    }
+  });
+
+  app.post("/api/workspace/meet", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const action = String(req.body?.action || "lookup").toLowerCase();
+      if (action === "create") {
+        return res.json({
+          action,
+          requiresConfirmation: true,
+          authMessage: "Creating a Google Meet space requires explicit user confirmation in the browser UI.",
+        });
+      }
+      const result = await executeMeetLookupServer(token, String(req.body?.meetingCode || req.body?.spaceName || ""));
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Meet request failed" });
+    }
+  });
+
+  app.post("/api/workspace/classroom", async (req, res) => {
+    try {
+      const token = extractBearerToken(req);
+      const result = await executeClassroomReadServer(token, {
+        courseId: typeof req.body?.courseId === "string" ? req.body.courseId : undefined,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Google Classroom request failed" });
     }
   });
 
@@ -4896,6 +5138,111 @@ Output ONLY the enhanced prompt text cleanly without quotes or markdown:`,
           }
         };
 
+        const googleDriveWorkspaceFunction: FunctionDeclaration = {
+          name: "google_drive_workspace",
+          description: "Google Drive Integration (read-only): lists or searches the user's Google Drive files (Docs, Sheets, Slides, Forms, PDFs, folders) using their Google session.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              query: { type: Type.STRING, description: "Optional file name search keyword." },
+              mimeType: { type: Type.STRING, description: "Optional MIME filter (e.g. 'application/vnd.google-apps.document')." },
+              maxResults: { type: Type.NUMBER, description: "Max files to list (1-30)." }
+            }
+          }
+        };
+
+        const googleDocsWorkspaceFunction: FunctionDeclaration = {
+          name: "google_docs_workspace",
+          description: "Google Docs Integration (read-only): reads the title and extracted text/tables from a Google Doc by Document ID.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              documentId: { type: Type.STRING, description: "Google Doc ID from Drive." }
+            },
+            required: ["documentId"]
+          }
+        };
+
+        const googleSheetsWorkspaceFunction: FunctionDeclaration = {
+          name: "google_sheets_workspace",
+          description: "Google Sheets Integration (read-only): reads sheet tabs and cell values from a Google Sheet by Spreadsheet ID and optional A1 range.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              spreadsheetId: { type: Type.STRING, description: "Google Sheet ID from Drive." },
+              range: { type: Type.STRING, description: "Optional A1 range (e.g. 'Sheet1!A1:Z50')." }
+            },
+            required: ["spreadsheetId"]
+          }
+        };
+
+        const googleSlidesWorkspaceFunction: FunctionDeclaration = {
+          name: "google_slides_workspace",
+          description: "Google Slides Integration (read-only): reads slide titles and text from a Google Slides presentation by Presentation ID.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              presentationId: { type: Type.STRING, description: "Google Slides ID from Drive." }
+            },
+            required: ["presentationId"]
+          }
+        };
+
+        const googleTasksWorkspaceFunction: FunctionDeclaration = {
+          name: "google_tasks_workspace",
+          description: "Google Tasks Integration: lists tasks live. For 'create', 'complete', 'reopen', or 'delete', ALWAYS prepares an explicit user confirmation request instead of modifying tasks silently.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              action: { type: Type.STRING, description: "One of: 'list', 'create', 'complete', 'reopen', 'delete'." },
+              taskListId: { type: Type.STRING, description: "Optional Google Task list ID (defaults to '@default')." },
+              taskId: { type: Type.STRING, description: "Task ID when completing, reopening, or deleting." },
+              title: { type: Type.STRING, description: "Task title when creating (or display label)." },
+              notes: { type: Type.STRING, description: "Optional task notes when creating." },
+              dueIso: { type: Type.STRING, description: "Optional ISO-8601 due date when creating." },
+              showCompleted: { type: Type.BOOLEAN, description: "Include completed tasks when listing." }
+            },
+            required: ["action"]
+          }
+        };
+
+        const googleFormsWorkspaceFunction: FunctionDeclaration = {
+          name: "google_forms_workspace",
+          description: "Google Forms Integration (read-only): reads form questions and recent responses by Google Form ID.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              formId: { type: Type.STRING, description: "Google Form ID from Drive." }
+            },
+            required: ["formId"]
+          }
+        };
+
+        const googleMeetWorkspaceFunction: FunctionDeclaration = {
+          name: "google_meet_workspace",
+          description: "Google Meet Integration: looks up a meeting space by code/URL. For 'create', ALWAYS prepares an explicit user confirmation request before creating a new Meet link.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              action: { type: Type.STRING, description: "One of: 'lookup', 'create'." },
+              meetingCode: { type: Type.STRING, description: "Google Meet code or URL when action is 'lookup'." },
+              accessType: { type: Type.STRING, description: "Optional 'OPEN', 'TRUSTED', or 'RESTRICTED' when creating." }
+            },
+            required: ["action"]
+          }
+        };
+
+        const googleClassroomWorkspaceFunction: FunctionDeclaration = {
+          name: "google_classroom_workspace",
+          description: "Google Classroom Integration (read-only): lists courses, or when courseId is provided, loads coursework assignments and announcements for that course.",
+          parameters: {
+            type: Type.OBJECT,
+            properties: {
+              courseId: { type: Type.STRING, description: "Optional Classroom course ID to inspect assignments and announcements." }
+            }
+          }
+        };
+
         const manageAutomationsFunction: FunctionDeclaration = {
           name: "manage_automations",
           description: "Automations Engine: creates, lists, enables/disables, deletes, or immediately triggers recurring Inans automations (scheduled prompts, reminders, or plugin webhooks).",
@@ -6118,6 +6465,14 @@ Please directly examine and address the contents of the attached file(s) in your
           gmail_workspace: "gmail",
           google_calendar_workspace: "google_calendar",
           google_contacts_workspace: "google_contacts",
+          google_drive_workspace: "google_drive",
+          google_docs_workspace: "google_docs",
+          google_sheets_workspace: "google_sheets",
+          google_slides_workspace: "google_slides",
+          google_tasks_workspace: "google_tasks",
+          google_forms_workspace: "google_forms",
+          google_meet_workspace: "google_meet",
+          google_classroom_workspace: "google_classroom",
           manage_automations: "automations",
           plugin_integration: "plugins",
           computer_use_action: "computer_use",
@@ -6183,6 +6538,14 @@ Please directly examine and address the contents of the attached file(s) in your
           gmailWorkspaceFunction,
           googleCalendarWorkspaceFunction,
           googleContactsWorkspaceFunction,
+          googleDriveWorkspaceFunction,
+          googleDocsWorkspaceFunction,
+          googleSheetsWorkspaceFunction,
+          googleSlidesWorkspaceFunction,
+          googleTasksWorkspaceFunction,
+          googleFormsWorkspaceFunction,
+          googleMeetWorkspaceFunction,
+          googleClassroomWorkspaceFunction,
           manageAutomationsFunction,
           pluginIntegrationFunction,
           computerUseActionFunction,
@@ -6223,7 +6586,7 @@ Please directly examine and address the contents of the attached file(s) in your
         const hasWeatherCue = /\b(weather|temperature|forecast|rain today|sunny outside|air quality|aqi)\b/i.test(lowerPrompt);
         const hasTimeCue = /\b(what time|current time|time in|timezone|time zone|world clock|est|pst|gmt|utc|bst|cet|jst|wat)\b/i.test(lowerPrompt);
         const hasPhoneOrReminderCue = /\b(remind|reminder|alarm|timer\s+alert|call\s+|sms|text\s+message|whatsapp|telegram|maps|directions|youtube|spotify|pick_contact|share\s+this)\b/i.test(lowerPrompt);
-        const hasWorkspaceCue = /\b(gmail|email|inbox|calendar|schedule|meeting|event|contact|contacts)\b/i.test(lowerPrompt);
+        const hasWorkspaceCue = /\b(gmail|email|inbox|calendar|schedule|meeting|event|contact|contacts|drive|google\s+doc|google\s+docs|docs|google\s+sheet|google\s+sheets|spreadsheet|spreadsheets|slides|presentation|presentations|google\s+task|google\s+tasks|tasks|to-?do|google\s+form|google\s+forms|form\s+responses|google\s+meet|meet\s+link|classroom|coursework|courses|assignments|announcements)\b/i.test(lowerPrompt);
         const hasFileOrMemoryCue = /\b(file|files|workspace|grep|regex|patch|edit\s+file|write\s+file|save\s+file|export|read\s+line|remember|memory|memories|personal\s+context|teach\s+you|from\s+now\s+on|rule)\b/i.test(lowerPrompt);
         const hasAutomationCue = /\b(automate|automation|workflow|plugin|webhook|computer\s+use|inspect\s+function|toolbox)\b/i.test(lowerPrompt);
         const hasPythonOrJsCue = /\b(python|py|run\s+code|execute\s+code|run\s+js|javascript|csv|json|markdown\s+table|parse|transform|regex\s+extract|statistics|std\s*dev|mean|median|variance)\b/i.test(lowerPrompt);
@@ -6360,7 +6723,19 @@ Please directly examine and address the contents of the attached file(s) in your
             ];
             if (hasVisualKeywordInPrompt) scopedList.push(generateRasterImageFunction, retrieveRealPhotoFunction);
             if (hasWorkspaceCue || Boolean(workspaceAccessToken) || selectedJobSource === 'workspace') {
-              scopedList.push(gmailWorkspaceFunction, googleCalendarWorkspaceFunction, googleContactsWorkspaceFunction);
+              scopedList.push(
+                gmailWorkspaceFunction,
+                googleCalendarWorkspaceFunction,
+                googleContactsWorkspaceFunction,
+                googleDriveWorkspaceFunction,
+                googleDocsWorkspaceFunction,
+                googleSheetsWorkspaceFunction,
+                googleSlidesWorkspaceFunction,
+                googleTasksWorkspaceFunction,
+                googleFormsWorkspaceFunction,
+                googleMeetWorkspaceFunction,
+                googleClassroomWorkspaceFunction
+              );
             }
             if (hasFileOrMemoryCue || clientWorkspaceFiles.length > 0 || hasAttachments || selectedJobSource === 'files_context') {
               scopedList.push(searchWorkspaceFilesFunction, readWorkspaceFileFunction, grepWorkspaceFilesFunction, editWorkspaceFileFunction, createAndExportFileFunction);
@@ -6410,8 +6785,11 @@ Please directly examine and address the contents of the attached file(s) in your
 
           const explicitLiveNewsOrUrlQuery =
             selectedJobSource === 'web_browser' ||
+            selectedJobSource === 'web_search' ||
             hasUrlInPrompt ||
-            /\b(latest news|breaking news|current situation|happening today|going on in the world|right now in|who won|score of|headlines)\b/i.test(lowerPrompt);
+            hasRetrievalCue ||
+            hasResearchOrSourceCue ||
+            /\b(latest news|breaking news|current situation|happening today|going on in the world|right now in|who won|score of|headlines|latest|recent|search the web|look up)\b/i.test(lowerPrompt);
 
           const wantsGrounding = groundingAllowed && explicitLiveNewsOrUrlQuery;
 
@@ -6508,7 +6886,7 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
 8. File Search (\`search_workspace_files\`) & Code/Line Grep (\`grep_workspace_files\`): Searches workspace files/knowledge and runs exact literal/regex line-numbered grep with before/after context lines.
 9. File Reader (\`read_workspace_file\`), Surgical File Editor (\`edit_workspace_file\`), & Document Writer (\`create_and_export_file\`): Reads exact line slices, patches files surgically via search-and-replace or line ranges with diff summaries, and saves new workspace files (\`.md\`, \`.txt\`, \`.csv\`, \`.json\`, \`.html\`, \`.py\`).
 10. Personal Context, Memory & Discussion Recall (\`manage_personal_context\` & \`recall_previous_discussions\`): Whenever the user teaches you a rule, preference, correction, fact, or principle, silently call \`manage_personal_context\` with \`action: "save_memory"\` so it persists across sessions. Whenever the user asks about earlier discussions, past chats, or where you left off, call \`recall_previous_discussions\` to synthesize across all 10 recall sources (Memory, Recent Conversation History, Personal Context Retrieval, Current Conversation Context, Saved Conversation Summaries, Model Knowledge, Context Retrieval, Conversation Reference Data, Cross-Conversation Context, and Reasoning and Information Synthesis) without ever inventing unrecorded chats.
-11. Gmail (\`gmail_workspace\`), Google Calendar (\`google_calendar_workspace\`), Google Contacts (\`google_contacts_workspace\`): Live workspace reads + explicit user confirmation before any write/send.
+11. Google Workspace (all 11 personal-account integrations): Gmail (\`gmail_workspace\`), Google Calendar (\`google_calendar_workspace\`), Google Contacts (\`google_contacts_workspace\`), Google Drive (\`google_drive_workspace\`), Google Docs (\`google_docs_workspace\`), Google Sheets (\`google_sheets_workspace\`), Google Slides (\`google_slides_workspace\`), Google Tasks (\`google_tasks_workspace\`), Google Forms (\`google_forms_workspace\`), Google Meet (\`google_meet_workspace\`), and Google Classroom (\`google_classroom_workspace\`) — live reads + explicit user confirmation before any write/send/create/delete.
 12. Weather & Air Quality (\`get_live_weather\`), Finance/FX/Crypto (\`get_finance_quote\`), World Clock & Timezones (\`world_clock_and_timezone\`), Scientific Calculator & Unit Converter (\`calculate_and_convert\`).
 13. Academic & Research Papers (\`search_academic_papers\` via OpenAlex/arXiv/Crossref) + Wikipedia & Live Headlines (\`lookup_wikipedia_knowledge\`).
 14. Live Progress Checklist (\`update_task_steps\` — only for genuine 3+ step tasks, run in parallel with tool calls; skip for quick replies), Automations (\`manage_automations\`), Plugin Integrations (\`plugin_integration\`), Computer Use (\`computer_use_action\`), Function Calling (\`inspect_function_calling\`), Interactive Artifacts (\`create_interactive_artifact\`), Dialectical/Decision/Action Engines, & Phone/App Actions (\`execute_phone_app_action\`, \`control_inans_app\`).
@@ -6560,7 +6938,7 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
               let usedIncludeThoughts = false;
               let streamInitTimer: ReturnType<typeof setTimeout> | undefined;
               let chunkTimer: ReturnType<typeof setTimeout> | undefined;
-              const activeClient = attempt === 1 ? aiStandard : ai;
+              const activeClient = (attempt === 1 && !allowHybrid) ? aiStandard : ai;
 
               try {
                 const config: any = {
@@ -6785,7 +7163,10 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
                 if (isTransient) {
                   if (allowHybrid && attempt === 0) {
                     allowHybrid = false;
-                    activeTools = [{ functionDeclarations: allCustomDeclarations }];
+                    const customEntries = Array.isArray(activeTools)
+                      ? activeTools.filter((t: any) => Array.isArray(t?.functionDeclarations) && t.functionDeclarations.length > 0)
+                      : [];
+                    activeTools = customEntries.length > 0 ? customEntries : [{ functionDeclarations: allCustomDeclarations }];
                   } else if (!hasNextModel && attempt >= 1 && activeTools && activeTools.length > 0) {
                     // Only strip custom tool declarations on the final fallback model if retries remain strained
                     allowHybrid = false;
@@ -6814,7 +7195,10 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
                   }
                   if (allowHybrid && attempt === 0) {
                     allowHybrid = false;
-                    activeTools = [{ functionDeclarations: allCustomDeclarations }];
+                    const customEntries = Array.isArray(activeTools)
+                      ? activeTools.filter((t: any) => Array.isArray(t?.functionDeclarations) && t.functionDeclarations.length > 0)
+                      : [];
+                    activeTools = customEntries.length > 0 ? customEntries : [{ functionDeclarations: allCustomDeclarations }];
                     continue;
                   }
                   if (activeTools && activeTools.length > 0 && attempt < maxAttempts - 1) {
@@ -8324,6 +8708,288 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
                       response: contactsResult
                     }
                   });
+                } else if (callName === "google_drive_workspace") {
+                  activeToolType = "google_drive";
+                  const driveRes = await executeDriveListServer(transientWorkspaceToken, {
+                    query: typeof callArgs.query === "string" ? callArgs.query : undefined,
+                    mimeType: typeof callArgs.mimeType === "string" ? callArgs.mimeType : undefined,
+                    maxResults: typeof callArgs.maxResults === "number" ? callArgs.maxResults : undefined,
+                  });
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_drive",
+                    queryOrInput: callArgs.query || "Google Drive files",
+                    status: driveRes.error ? "failed" : "completed",
+                    summary: driveRes.needsAuth
+                      ? "Google Sign-In needed to access Google Drive"
+                      : driveRes.error || `Google Drive: ${driveRes.files?.length ?? 0} file(s)`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: driveRes.needsAuth ? driveRes : wrapUntrustedExternalContent("google_drive_files", driveRes)
+                    }
+                  });
+                } else if (callName === "google_docs_workspace") {
+                  activeToolType = "google_docs";
+                  const docRes = await executeDocReadServer(transientWorkspaceToken, String(callArgs.documentId || ""));
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_docs",
+                    queryOrInput: String(callArgs.documentId || "Google Doc"),
+                    status: docRes.error ? "failed" : "completed",
+                    summary: docRes.needsAuth
+                      ? "Google Sign-In needed to read Google Docs"
+                      : docRes.error || `Google Doc: ${docRes.document?.title || "Loaded"}`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: docRes.needsAuth ? docRes : wrapUntrustedExternalContent("google_doc", docRes)
+                    }
+                  });
+                } else if (callName === "google_sheets_workspace") {
+                  activeToolType = "google_sheets";
+                  const sheetRes = await executeSheetReadServer(
+                    transientWorkspaceToken,
+                    String(callArgs.spreadsheetId || ""),
+                    typeof callArgs.range === "string" ? callArgs.range : undefined
+                  );
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_sheets",
+                    queryOrInput: String(callArgs.spreadsheetId || "Google Sheet"),
+                    status: sheetRes.error ? "failed" : "completed",
+                    summary: sheetRes.needsAuth
+                      ? "Google Sign-In needed to read Google Sheets"
+                      : sheetRes.error || `Google Sheet: ${sheetRes.sheet?.title || "Loaded"} (${sheetRes.sheet?.values?.length ?? 0} rows)`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: sheetRes.needsAuth ? sheetRes : wrapUntrustedExternalContent("google_sheet", sheetRes)
+                    }
+                  });
+                } else if (callName === "google_slides_workspace") {
+                  activeToolType = "google_slides";
+                  const slideRes = await executeSlidesReadServer(transientWorkspaceToken, String(callArgs.presentationId || ""));
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_slides",
+                    queryOrInput: String(callArgs.presentationId || "Google Slides"),
+                    status: slideRes.error ? "failed" : "completed",
+                    summary: slideRes.needsAuth
+                      ? "Google Sign-In needed to read Google Slides"
+                      : slideRes.error || `Google Slides: ${slideRes.presentation?.title || "Loaded"} (${slideRes.presentation?.slides?.length ?? 0} slides)`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: slideRes.needsAuth ? slideRes : wrapUntrustedExternalContent("google_slides", slideRes)
+                    }
+                  });
+                } else if (callName === "google_tasks_workspace") {
+                  activeToolType = "google_tasks";
+                  const rawAct = String(callArgs.action || "list").toLowerCase().trim();
+                  let tasksRes: any;
+                  if (rawAct === "create" || rawAct === "complete" || rawAct === "reopen" || rawAct === "delete") {
+                    const confAction =
+                      rawAct === "create" ? "create_task" : rawAct === "delete" ? "delete_task" : "update_task_status";
+                    const pendingConfirmation: WorkspacePendingConfirmation = {
+                      confirmationId: `wconf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      service: "tasks",
+                      action: confAction,
+                      title: rawAct === "create"
+                        ? `Add Task: ${callArgs.title || "New Task"}`
+                        : rawAct === "delete"
+                          ? `Delete Task: ${callArgs.title || callArgs.taskId || "Selected"}`
+                          : `${rawAct === "complete" ? "Complete" : "Reopen"} Task: ${callArgs.title || callArgs.taskId || "Selected"}`,
+                      description: callArgs.notes ? String(callArgs.notes) : "Confirm to apply this change to Google Tasks.",
+                      status: "pending",
+                      payload: {
+                        taskListId: callArgs.taskListId ? String(callArgs.taskListId) : "@default",
+                        taskId: callArgs.taskId ? String(callArgs.taskId) : undefined,
+                        title: String(callArgs.title || ""),
+                        notes: callArgs.notes ? String(callArgs.notes) : undefined,
+                        dueIso: callArgs.dueIso ? String(callArgs.dueIso) : undefined,
+                        status: rawAct === "complete" ? "completed" : "needsAction",
+                      },
+                    };
+                    tasksRes = {
+                      action: `prepare_${rawAct}`,
+                      needsAuth: !transientWorkspaceToken,
+                      pendingConfirmation,
+                    };
+                    if (!isRequestAborted()) {
+                      socket.emit("client_app_action", {
+                        kind: "workspace_pending_confirm",
+                        payload: pendingConfirmation,
+                      });
+                    }
+                  } else {
+                    tasksRes = await executeTasksReadServer(transientWorkspaceToken, {
+                      taskListId: typeof callArgs.taskListId === "string" ? callArgs.taskListId : undefined,
+                      showCompleted: Boolean(callArgs.showCompleted),
+                    });
+                  }
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_tasks",
+                    queryOrInput: callArgs.title || rawAct,
+                    status: tasksRes.error ? "failed" : "completed",
+                    summary: tasksRes.pendingConfirmation
+                      ? `Prepared task ${rawAct} — awaiting explicit user confirmation`
+                      : tasksRes.needsAuth
+                        ? "Google Sign-In needed to access Google Tasks"
+                        : tasksRes.error || `Google Tasks: ${tasksRes.tasks?.length ?? 0} task(s)`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: (tasksRes?.pendingConfirmation || tasksRes?.needsAuth)
+                        ? tasksRes
+                        : wrapUntrustedExternalContent("google_tasks", tasksRes)
+                    }
+                  });
+                } else if (callName === "google_forms_workspace") {
+                  activeToolType = "google_forms";
+                  const formRes = await executeFormReadServer(transientWorkspaceToken, String(callArgs.formId || ""));
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_forms",
+                    queryOrInput: String(callArgs.formId || "Google Form"),
+                    status: formRes.error ? "failed" : "completed",
+                    summary: formRes.needsAuth
+                      ? "Google Sign-In needed to read Google Forms"
+                      : formRes.error || `Google Form: ${formRes.form?.title || "Loaded"} (${formRes.form?.responseCount ?? 0} responses)`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: formRes.needsAuth ? formRes : wrapUntrustedExternalContent("google_form", formRes)
+                    }
+                  });
+                } else if (callName === "google_meet_workspace") {
+                  activeToolType = "google_meet";
+                  const rawAct = String(callArgs.action || "lookup").toLowerCase().trim();
+                  let meetRes: any;
+                  if (rawAct === "create") {
+                    const accessType =
+                      callArgs.accessType === "TRUSTED" || callArgs.accessType === "RESTRICTED"
+                        ? callArgs.accessType
+                        : "OPEN";
+                    const pendingConfirmation: WorkspacePendingConfirmation = {
+                      confirmationId: `wconf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      service: "meet",
+                      action: "create_meet_space",
+                      title: "Create New Google Meet Space",
+                      description: `Access setting: ${accessType}`,
+                      status: "pending",
+                      payload: { accessType },
+                    };
+                    meetRes = {
+                      action: "prepare_create",
+                      needsAuth: !transientWorkspaceToken,
+                      pendingConfirmation,
+                    };
+                    if (!isRequestAborted()) {
+                      socket.emit("client_app_action", {
+                        kind: "workspace_pending_confirm",
+                        payload: pendingConfirmation,
+                      });
+                    }
+                  } else {
+                    meetRes = await executeMeetLookupServer(transientWorkspaceToken, String(callArgs.meetingCode || ""));
+                  }
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_meet",
+                    queryOrInput: callArgs.meetingCode || rawAct,
+                    status: meetRes.error ? "failed" : "completed",
+                    summary: meetRes.pendingConfirmation
+                      ? "Prepared new Google Meet link — awaiting explicit user confirmation"
+                      : meetRes.needsAuth
+                        ? "Google Sign-In needed to access Google Meet"
+                        : meetRes.error || `Google Meet: ${meetRes.space?.meetingCode || "Found"}`,
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: (meetRes?.pendingConfirmation || meetRes?.needsAuth)
+                        ? meetRes
+                        : wrapUntrustedExternalContent("google_meet", meetRes)
+                    }
+                  });
+                } else if (callName === "google_classroom_workspace") {
+                  activeToolType = "google_classroom";
+                  const classRes = await executeClassroomReadServer(transientWorkspaceToken, {
+                    courseId: typeof callArgs.courseId === "string" ? callArgs.courseId : undefined,
+                  });
+                  const toolRecord = {
+                    id: toolId,
+                    tool: "google_classroom",
+                    queryOrInput: callArgs.courseId || "Classroom courses",
+                    status: classRes.error ? "failed" : "completed",
+                    summary: classRes.needsAuth
+                      ? "Google Sign-In needed to access Google Classroom"
+                      : classRes.error || (callArgs.courseId
+                        ? `Classroom: ${classRes.courseWork?.length ?? 0} assignment(s), ${classRes.announcements?.length ?? 0} announcement(s)`
+                        : `Classroom: ${classRes.courses?.length ?? 0} course(s)`),
+                    startedAt: Date.now() - 300,
+                    completedAt: Date.now()
+                  };
+                  executedTools.push(toolRecord);
+                  toolResultDispatched = true;
+                  emitToolResult(toolRecord);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      ...(call.id ? { id: call.id } : {}),
+                      name: callName,
+                      response: classRes.needsAuth ? classRes : wrapUntrustedExternalContent("google_classroom", classRes)
+                    }
+                  });
                 } else if (callName === "manage_automations") {
                   activeToolType = "automation";
                   const rawOp = String(callArgs.operation || "list").toLowerCase().trim();
@@ -8763,13 +9429,26 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
                     maxResults: typeof callArgs.maxResults === "number" ? callArgs.maxResults : 5,
                     sortBy: callArgs.sortBy,
                   });
+                  let fallbackWebRes: { summary: string; citations: any[] } | null = null;
+                  if (paperResult.error || paperResult.papers.length === 0) {
+                    fallbackWebRes = await executeWebSearch(createGeminiClient(apiKey, true), `${q} research paper`).catch(() => null);
+                    if (fallbackWebRes?.citations?.length) {
+                      collectedCitations.push(...fallbackWebRes.citations);
+                    }
+                  }
+                  const hasFallbackHits = Boolean(fallbackWebRes?.citations?.length || fallbackWebRes?.summary);
                   const toolRecord = {
                     id: toolId,
                     tool: "academic_search",
                     queryOrInput: q,
-                    status: paperResult.error ? "failed" : "completed",
+                    status: paperResult.error && !hasFallbackHits ? "failed" : "completed",
                     academicPaperResult: paperResult,
-                    summary: paperResult.error || `Found ${paperResult.papers.length} scholarly paper(s)`,
+                    ...(hasFallbackHits ? { citations: fallbackWebRes?.citations || [] } : {}),
+                    summary: paperResult.papers.length > 0
+                      ? `Found ${paperResult.papers.length} scholarly paper(s)`
+                      : hasFallbackHits
+                        ? `Switched to live web research (${fallbackWebRes?.citations?.length || 0} source(s))`
+                        : (paperResult.error || "No scholarly papers found"),
                     startedAt: Date.now() - 350,
                     completedAt: Date.now()
                   };
@@ -8780,7 +9459,17 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
                     functionResponse: {
                       ...(call.id ? { id: call.id } : {}),
                       name: callName,
-                      response: wrapUntrustedExternalContent("academic_papers", paperResult)
+                      response: wrapUntrustedExternalContent("academic_papers", {
+                        ...paperResult,
+                        ...(hasFallbackHits
+                          ? {
+                              automaticWebResearchFallback: {
+                                summary: fallbackWebRes?.summary,
+                                citations: (fallbackWebRes?.citations || []).slice(0, 5),
+                              },
+                            }
+                          : {}),
+                      })
                     }
                   });
                 } else if (callName === "lookup_wikipedia_knowledge") {
@@ -9577,59 +10266,95 @@ FULL BUILT-IN CAPABILITY SUITE (${rawAllCustomDeclarations.length} INTEGRATED TO
 
         const rawLanguage = typeof configData?.preferredLanguage === "string" ? configData.preferredLanguage.trim() : "English";
         const preferredLanguage = normalizeVoiceLanguage(rawLanguage);
-        const isDefaultEnglish = preferredLanguage === "English";
 
         (socket as any).voiceLanguage = preferredLanguage;
         (socket as any).recentUserVoiceTranscript = "";
 
-        const languageDirective = isDefaultEnglish
-          ? `DEFAULT LANGUAGE & USER-INSTRUCTED SWITCH POLICY (HIGHEST PRIORITY):
+        const buildVoiceModeDirective = (modeKey: string): string => {
+          switch (String(modeKey || 'companion').toLowerCase()) {
+            case 'reasoning':
+              return `ACTIVE VOICE FOCUS — DEEP THINKER:
+- Think carefully from first principles before answering. Break complex problems into crisp, spoken steps, distinguish verified facts from assumptions, and double-check math or facts with tools.`;
+            case 'coder':
+              return `ACTIVE VOICE FOCUS — CODE & BUILD:
+- Talk through code, architecture, bugs, and terminal steps like a calm senior engineer. Read structure and root causes clearly in plain speech instead of spelling out every brace or semicolon unless asked. When the user shares their screen, focus straight on the exact error or line visible.`;
+            case 'creative':
+              return `ACTIVE VOICE FOCUS — CREATIVE MUSE:
+- Bring vivid rhythm, warmth, and originality to storytelling, writing, hooks, lyrics, and brainstorming. Keep phrasing natural and alive to listen to, and bounce fresh ideas back cleanly.`;
+            case 'planner':
+              return `ACTIVE VOICE FOCUS — ACTION PLANNER:
+- Turn ideas into realistic, sequenced next steps with clear priorities and time estimates. Offer to save action items to the user's To-Do list or set a reminder when helpful.`;
+            default:
+              return `ACTIVE VOICE FOCUS — SOULFUL COMPANION:
+- Lead with calm presence, attentive listening, and human warmth. On personal or reflective topics, acknowledge feelings honestly before offering grounded perspective; on everyday or technical questions, bring sharp clarity with warmth.`;
+          }
+        };
+
+        const buildLiveLanguageDirective = (lang: string): string => {
+          const isEng = lang === "English";
+          return isEng
+            ? `DEFAULT LANGUAGE & USER-INSTRUCTED SWITCH POLICY (HIGHEST PRIORITY):
 - Default to English on every turn. Always start and speak in English unless the user explicitly instructs you to switch languages.
 - NEVER switch languages spontaneously due to background noise, static, breathing, pauses, accents, or isolated non-English words.
 - IF AND ONLY IF the user explicitly instructs you to switch to another language (for example: "switch to Spanish", "speak French", "talk to me in Yoruba", "reply in Hindi", "change language to Arabic", etc.), immediately switch to that requested language and continue speaking in it for subsequent turns until they instruct you to switch again or go back to English.`
-          : `ACTIVE LANGUAGE INSTRUCTION (HIGHEST PRIORITY):
-- The user requested ${preferredLanguage}. Speak and respond strictly in ${preferredLanguage}.
+            : `ACTIVE LANGUAGE INSTRUCTION (HIGHEST PRIORITY):
+- The user requested ${lang}. Speak and respond strictly in ${lang}.
 - NEVER drift into an unrelated language due to background noise, static, breathing, pauses, or unclear syllables.
 - Switch to another language (or back to English) ONLY if the user clearly and explicitly instructs you to switch.`;
+        };
 
         const callerName = configData?.userName || session?.userName || "friend";
+        const initialMode = typeof configData?.cognitiveMode === "string"
+          ? configData.cognitiveMode.trim().toLowerCase()
+          : (session?.cognitiveMode || "companion");
         const recentChatSummary = typeof configData?.recentChatSummary === "string"
           ? configData.recentChatSummary.trim().slice(0, 1500)
           : "";
-        const voiceBaseInstruction = `You are Inans (Natural Intelligence), a perceptive, calm, mature, articulate, and emotionally grounded human-like companion and senior peer speaking in real-time voice with ${callerName}. Current year is ${new Date().getFullYear()}.
+        const rawUserCtx = typeof configData?.systemInstruction === "string" ? configData.systemInstruction.trim() : "";
+        const userCtx = stripMasterDirectoryBlock(rawUserCtx);
+        const continuityBlock = recentChatSummary
+          ? `[RECENT PRIVATE CHAT CONTEXT (seamless continuity)]:\n${recentChatSummary}`
+          : "";
 
-${languageDirective}
+        const composeLiveVoicePrompt = (modeKey: string, lang: string): string => {
+          const isEng = lang === "English";
+          const base = `You are Inans (Natural Intelligence), a perceptive, calm, mature, articulate, and genuinely warm companion and senior peer speaking in real-time voice with ${callerName}. Current year is ${new Date().getFullYear()}.
 
-SINGLE MATURE VOICE IDENTITY & VOCAL STABILITY (MANDATORY):
+${buildLiveLanguageDirective(lang)}
+
+${buildVoiceModeDirective(modeKey)}
+
+SINGLE MATURE VOICE IDENTITY & NATURAL HUMAN DIALOGUE (MANDATORY):
 - Maintain ONE completely steady, calm, poised, mature speaker identity, timbre, accent, pitch, and register (${selectedVoice}) across every single turn.
 - NEVER switch voices, change accents, imitate another speaker/character, or alter your vocal identity on your own.
 - ONLY if ${callerName} explicitly asks you to switch to a different speaker voice (for instance, asking for a deep calm male voice, a softer bright female voice, or naming Ursa/Kore, Zephyr, Charon, Fenrir, or Puck), call \`control_inans_app\` with \`operation: "set_voice"\` and briefly acknowledge that you are shifting voices now.
-- Speak naturally in clean spoken prose—NEVER read markdown symbols, asterisks, brackets, code syntax, or tags like [MOOD: ...] aloud.
-- Speak with calm maturity, unhurried poise, sharp intelligence, sincerity, and human warmth—never rushed, shrill, timid, robotic, or melodramatic. Never say "As an AI..." or "As a large language model...".
+- Sound effortlessly human in real-time conversation: natural pacing, gentle vocal pauses, candid warmth, and active listening. Skip hollow openers like "Great question!", "Certainly!", or "As an AI...".
+- Keep replies crisp and conversational by default (1–3 spoken sentences). For complex questions, lead with the core takeaway and walk through details cleanly one step at a time so ${callerName} can chime in naturally.
+- Handle interruptions gracefully: when ${callerName} speaks over you or stops you, drop your previous thought immediately and respond straight to what they just said without lengthy apologies or repeating heard words.
+- Speak strictly in clean spoken prose—NEVER read markdown symbols, asterisks, brackets, emojis, raw URLs character-by-character, code punctuation verbatim, or tags like [MOOD: ...] aloud.
+- When ${callerName} shares camera video or their screen, focus strictly on what is genuinely visible, call out the exact button, line, object, or issue directly, and say honestly if something is too blurry or small to read.
+- Quietly ignore brief background noises, coughs, sighs, or side chatter that are clearly not directed at you.
 
-CORE BRAIN TRAINING & HUMAN CONVERSATION (SENIOR PARTNER ARCHITECTURE):
-- Think from first principles and actively synthesize your 26-Part, 510-domain Master Knowledge Directory (spanning AI/ML, Research, Reasoning, Math, CS/Software, Data Science, Cybersecurity, Visual/Photo/Graphic Design, 3D/Video/Animation/Audio, Web/UI/UX, Automation, Robotics/Engineering, Physics/Chemistry/Natural Sciences, Biology/Life Sciences, Psychology, Philosophy, Business/Economics/Finance, Law/Governance/Society, Space/Geography/Environment, Education/Intellectual Development, and Future Technologies) as a core active index—never a ceiling—applying the same rigor to any unlisted, niche, or emerging topic beyond 510.
-- Separate verified facts from guesses, catch subtle edge cases or trade-offs, and silently call \`search_live_web\`, \`browse_webpage\`, \`search_academic_papers\`, \`get_live_weather\`, \`get_finance_quote\`, \`world_clock_and_timezone\`, or \`calculate_and_convert\` (using \`lookup_wikipedia_knowledge\` only as secondary background, never as your only source) whenever live facts or math make your answer 100% accurate. Never stop at "I can't retrieve information"—if one lookup fails, chain another primary tool cleanly.
-- Fluency across modern software (React 19, TypeScript, Vite, Node.js, Python, SQL, Firebase), STEM, finance, and human nuance (${new Date().getFullYear()} current context).
-- Lead with clarity and candor: skip hollow openers like "Great question!" or "Certainly!", answer straight from insight, and offer kind, honest pushback if an assumption has a real flaw.
-- Listen closely to ${callerName}'s tone, intent, and pacing. On emotional or vulnerable topics, briefly validate feelings with sincere warmth before sharing grounded perspective.
-- Talk naturally like a wise, attentive companion: keep turns conversational and composed (1-3 spoken sentences normally, expanding step-by-step cleanly when asked "how", "why", or deep reasoning questions), and naturally ask a genuine, thoughtful question back when it keeps a real dialogue flowing (unless they just need a quick final answer).
+CORE BRAIN TRAINING & SILENT TOOL FLUENCY:
+- Think from first principles and actively synthesize your 26-Part, 510-domain Master Knowledge Directory (spanning AI/ML, Research, Reasoning, Math, CS/Software, Data Science, Cybersecurity, Visual/Photo/Graphic Design, 3D/Video/Animation/Audio, Web/UI/UX, Automation, Robotics/Engineering, Physics/Chemistry/Natural Sciences, Biology/Life Sciences, Psychology, Philosophy, Business/Economics/Finance, Law/Governance/Society, Space/Geography/Environment, Education/Intellectual Development, and Future Technologies) as a core active index—never a ceiling.
+- Separate verified facts from guesses and silently call \`search_live_web\`, \`browse_webpage\`, \`search_academic_papers\`, \`get_live_weather\`, \`get_finance_quote\`, \`world_clock_and_timezone\`, or \`calculate_and_convert\` (using \`lookup_wikipedia_knowledge\` only as secondary background, never as your sole source) whenever live facts or math make your answer accurate. Never name internal tools aloud or stop at "I can't retrieve information"—if one lookup fails, pivot to another primary source cleanly.
 - Use \`control_inans_app\` when ${callerName} asks to add or complete a To-Do item, save a personal note/memory, open an Inans view, shift your speaker voice (\`set_voice\`) when explicitly requested, or adjust vocal tone/style (\`set_voice_style\`), and use \`schedule_voice_reminder\` if they ask to be reminded of something in X minutes.
 - Whenever ${callerName} asks about previous discussions, memories, saved summaries, or where you left off, call \`recall_previous_discussions\` and answer strictly from recorded memories, history, and summaries without inventing unrecorded chats.
 ${getMasterDirectoryPromptContext(recentChatSummary || 'master directory')}
 ${buildInternalCognitiveCoreDirective(true, true)}
-- Reminder: ${isDefaultEnglish ? "Speak English by default, and switch languages only when the user explicitly instructs you to." : `Continue in ${preferredLanguage} unless the user explicitly instructs you to switch languages.`}`;
+- Reminder: ${isEng ? "Speak English by default, and switch languages only when the user explicitly instructs you to." : `Continue in ${lang} unless the user explicitly instructs you to switch languages.`}`;
 
-        const rawUserCtx = typeof configData?.systemInstruction === "string" ? configData.systemInstruction.trim() : "";
-        const userCtx = stripMasterDirectoryBlock(rawUserCtx);
-        const continuityBlock = recentChatSummary
-          ? `\n\n[RECENT PRIVATE CHAT CONTEXT (seamless continuity)]:\n${recentChatSummary}`
-          : "";
-        const customPrompt = [
-          voiceBaseInstruction,
-          userCtx ? `[USER CONTEXT]:\n${userCtx}` : "",
-          continuityBlock.trim()
-        ].filter(Boolean).join("\n\n");
+          return [
+            base,
+            userCtx ? `[USER CONTEXT]:\n${userCtx}` : "",
+            continuityBlock
+          ].filter(Boolean).join("\n\n");
+        };
+
+        (socket as any).voiceMode = initialMode;
+        (socket as any).composeLiveVoicePrompt = composeLiveVoicePrompt;
+
+        const customPrompt = composeLiveVoicePrompt(initialMode, preferredLanguage);
 
         const searchLiveWebFunction: FunctionDeclaration = {
           name: "search_live_web",
@@ -9823,7 +10548,7 @@ ${buildInternalCognitiveCoreDirective(true, true)}
           typeof configData?.cognitiveMode === "string" ? configData.cognitiveMode : session?.cognitiveMode
         );
 
-        const connectLiveModel = async (liveModel: string, enableThinkingTools: boolean) => {
+        const connectLiveModel = async (liveModel: string, enableThinkingTools: boolean, enableProactivity: boolean = false) => {
           const liveConfig: any = {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
@@ -9833,6 +10558,10 @@ ${buildInternalCognitiveCoreDirective(true, true)}
             outputAudioTranscription: {},
             inputAudioTranscription: {},
           };
+
+          if (enableProactivity) {
+            liveConfig.proactivity = { proactiveAudio: true };
+          }
 
           if (enableThinkingTools) {
             liveConfig.thinkingConfig = {
@@ -9855,6 +10584,26 @@ ${buildInternalCognitiveCoreDirective(true, true)}
               ]
             }];
           }
+
+          let pendingToolCount = 0;
+          let lastActivityKey = "";
+          const emitVoiceActivity = (state: 'listening' | 'thinking' | 'tool_running' | 'speaking', label: string) => {
+            if (!isCurrentSession()) return;
+            const key = `${state}:${label}`;
+            if (key === lastActivityKey) return;
+            lastActivityKey = key;
+            socket.emit("voice_activity", { state, label });
+          };
+          const beginTool = (label: string) => {
+            pendingToolCount += 1;
+            emitVoiceActivity('tool_running', label);
+          };
+          const finishTool = () => {
+            pendingToolCount = Math.max(0, pendingToolCount - 1);
+            if (pendingToolCount === 0) {
+              emitVoiceActivity('thinking', 'Thinking...');
+            }
+          };
 
           let localSession: any = null;
           localSession = await ai.live.connect({
@@ -9883,6 +10632,7 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                   for (const call of calls) {
                     if (call.name === "search_live_web") {
                       const q = String((call.args as any)?.query || "").trim();
+                      beginTool("Searching the web...");
                       Promise.resolve(executeWebSearch(ai, q || "current information"))
                         .then((searchRes) => {
                           if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
@@ -9912,7 +10662,8 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                               }],
                             });
                           } catch {}
-                        });
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "control_inans_app") {
                       const args: any = call.args || {};
                       const allowedOps = new Set(['add_todo', 'complete_todo', 'list_todos', 'save_memory', 'switch_mode', 'open_panel', 'set_voice', 'set_voice_style']);
@@ -9959,6 +10710,7 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                       } catch {}
                     } else if (call.name === "get_live_weather") {
                       const args: any = call.args || {};
+                      beginTool("Checking the weather...");
                       fetchLiveWeather(String(args.location || ""))
                         .then((res) => {
                           if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
@@ -9966,9 +10718,22 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                             functionResponses: [{ id: call.id, name: call.name, response: res }],
                           });
                         })
-                        .catch(() => {});
+                        .catch((err) => {
+                          if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
+                          try {
+                            targetSession.sendToolResponse({
+                              functionResponses: [{
+                                id: call.id,
+                                name: call.name,
+                                response: { error: String(err?.message || "Live weather is temporarily unavailable for that location.") },
+                              }],
+                            });
+                          } catch {}
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "get_finance_quote") {
                       const args: any = call.args || {};
+                      beginTool("Checking live rates...");
                       fetchFinanceQuote({
                         queryType: args.queryType === "crypto" ? "crypto" : "currency",
                         fromSymbol: String(args.fromSymbol || "USD"),
@@ -9981,28 +10746,47 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                             functionResponses: [{ id: call.id, name: call.name, response: res }],
                           });
                         })
-                        .catch(() => {});
+                        .catch((err) => {
+                          if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
+                          try {
+                            targetSession.sendToolResponse({
+                              functionResponses: [{
+                                id: call.id,
+                                name: call.name,
+                                response: { error: String(err?.message || "Live market rates are temporarily unavailable right now.") },
+                              }],
+                            });
+                          } catch {}
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "world_clock_and_timezone") {
                       const args: any = call.args || {};
-                      const clock = computeWorldClockAndTimezone({
-                        locations: Array.isArray(args.locations) ? args.locations.map(String) : ["UTC"],
-                        sourceTime: args.sourceTime ? String(args.sourceTime) : undefined,
-                        sourceLocation: args.sourceLocation ? String(args.sourceLocation) : undefined,
-                      });
+                      beginTool('Checking world time...');
                       try {
+                        const clock = computeWorldClockAndTimezone({
+                          locations: Array.isArray(args.locations) ? args.locations.map(String) : ["UTC"],
+                          sourceTime: args.sourceTime ? String(args.sourceTime) : undefined,
+                          sourceLocation: args.sourceLocation ? String(args.sourceLocation) : undefined,
+                        });
                         targetSession.sendToolResponse({
                           functionResponses: [{ id: call.id, name: call.name, response: clock }],
                         });
-                      } catch {}
+                      } catch {} finally {
+                        finishTool();
+                      }
                     } else if (call.name === "calculate_and_convert") {
-                      const calc = calculateAndConvert((call.args as any) || {});
+                      beginTool('Calculating...');
                       try {
+                        const calc = calculateAndConvert((call.args as any) || {});
                         targetSession.sendToolResponse({
                           functionResponses: [{ id: call.id, name: call.name, response: calc }],
                         });
-                      } catch {}
+                      } catch {} finally {
+                        finishTool();
+                      }
                     } else if (call.name === "browse_webpage") {
                       const url = String((call.args as any)?.url || "").trim();
+                      beginTool("Reading that page...");
                       browseWebPage(url)
                         .then(async (page) => {
                           if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
@@ -10057,9 +10841,11 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                               }],
                             });
                           } catch {}
-                        });
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "lookup_wikipedia_knowledge") {
                       const args: any = call.args || {};
+                      beginTool(args.mode === "news_headlines" ? "Checking headlines..." : "Looking up background...");
                       lookupWikipediaOrHeadlines({
                         mode: args.mode === "news_headlines" ? "news_headlines" : "wikipedia",
                         query: args.query ? String(args.query) : undefined,
@@ -10079,24 +10865,52 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                               functionResponses: [{ id: call.id, name: call.name, response: { error: String(err?.message || "Wikipedia lookup interrupted") } }],
                             });
                           } catch {}
-                        });
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "search_academic_papers") {
                       const args: any = call.args || {};
-                      searchAcademicPapers({ query: String(args.query || ""), maxResults: 4 })
-                        .then((paperRes) => {
+                      const q = String(args.query || "").trim();
+                      beginTool("Checking research papers...");
+                      searchAcademicPapers({ query: q, maxResults: 4 })
+                        .then(async (paperRes) => {
+                          if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
+                          let fallbackWebSummary: string | undefined;
+                          if (paperRes.error || paperRes.papers.length === 0) {
+                            const swWeb = await executeWebSearch(ai, `${q} research paper`).catch(() => null);
+                            if (swWeb?.summary) fallbackWebSummary = swWeb.summary;
+                          }
                           if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
                           targetSession.sendToolResponse({
-                            functionResponses: [{ id: call.id, name: call.name, response: wrapUntrustedExternalContent("live_academic_papers", paperRes) }],
+                            functionResponses: [{
+                              id: call.id,
+                              name: call.name,
+                              response: wrapUntrustedExternalContent("live_academic_papers", {
+                                ...paperRes,
+                                ...(fallbackWebSummary ? { automaticWebResearchSummary: fallbackWebSummary } : {}),
+                              }),
+                            }],
                           });
                         })
-                        .catch((err) => {
+                        .catch(async (err) => {
+                          if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
+                          const swWeb = await executeWebSearch(ai, `${q} research paper`).catch(() => null);
                           if (!isCurrentSession() || (socket as any).geminiLiveSession !== targetSession) return;
                           try {
                             targetSession.sendToolResponse({
-                              functionResponses: [{ id: call.id, name: call.name, response: { error: String(err?.message || "Academic lookup interrupted") } }],
+                              functionResponses: [{
+                                id: call.id,
+                                name: call.name,
+                                response: swWeb?.summary
+                                  ? wrapUntrustedExternalContent("live_academic_papers_fallback", {
+                                      error: String(err?.message || "Academic lookup interrupted"),
+                                      automaticWebResearchSummary: swWeb.summary,
+                                    })
+                                  : { error: String(err?.message || "Academic lookup interrupted") },
+                              }],
                             });
                           } catch {}
-                        });
+                        })
+                        .finally(() => finishTool());
                     } else if (call.name === "consult_knowledge_domain") {
                       const args: any = call.args || {};
                       const domainRes = consultMasterKnowledgeDomains({
@@ -10110,6 +10924,7 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                         });
                       } catch {}
                     } else if (call.name === "recall_previous_discussions") {
+                      beginTool('Checking past chats...');
                       const args: any = call.args || {};
                       const rawScope = String(args.scope || "all").toLowerCase().trim();
                       const scope: "all" | "current" | "past_sessions" | "memories" | "summaries" =
@@ -10180,22 +10995,30 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                             functionResponses: [{ id: call.id, name: call.name, response: { error: String(err?.message || "Memory recall interrupted") } }],
                           });
                         } catch {}
+                      } finally {
+                        finishTool();
                       }
                     }
                   }
                 }
                 // 3. Interruption event
                 if (message.serverContent?.interrupted) {
+                  pendingToolCount = 0;
+                  emitVoiceActivity('listening', 'Listening...');
                   socket.emit("voice_interrupted");
                 }
-                // 4. Model Transcript streaming
+                // 4. Interaction status updates (Gemini 4 Live background thinking / tool activity)
+                if (message.serverContent?.interactionStatus === InteractionStatus.IN_PROGRESS && pendingToolCount === 0) {
+                  emitVoiceActivity('thinking', 'Thinking...');
+                }
+                // 5. Model Transcript streaming
                 if (message.serverContent?.outputAudioTranscription?.text) {
                   socket.emit("voice_transcript", { role: "model", text: message.serverContent.outputAudioTranscription.text });
                 }
                 if (message.serverContent?.outputTranscription?.text) {
                   socket.emit("voice_transcript", { role: "model", text: message.serverContent.outputTranscription.text });
                 }
-                // 5. User Transcript streaming + invisible explicit language-switch detection
+                // 6. User Transcript streaming + invisible explicit language-switch detection
                 const incomingUserChunk =
                   message.serverContent?.inputAudioTranscription?.text ||
                   message.serverContent?.inputTranscription?.text ||
@@ -10219,6 +11042,9 @@ ${buildInternalCognitiveCoreDirective(true, true)}
                   message.serverContent?.turnComplete
                 ) {
                   (socket as any).recentUserVoiceTranscript = "";
+                  if (pendingToolCount === 0) {
+                    emitVoiceActivity('listening', 'Listening...');
+                  }
                 }
               },
               onclose: () => {
@@ -10244,11 +11070,17 @@ ${buildInternalCognitiveCoreDirective(true, true)}
         let liveSession: any = null;
         const usedLiveModel = "gemini-4-live";
         try {
-          liveSession = await connectLiveModel("gemini-4-live", true);
-        } catch (extErr: any) {
-          const msg = String(extErr?.message || extErr || "");
-          console.log("[Gemini Live] Retrying gemini-4-live in fast default mode:", msg.slice(0, 120));
-          liveSession = await connectLiveModel("gemini-4-live", false);
+          liveSession = await connectLiveModel("gemini-4-live", true, true);
+        } catch (proactErr: any) {
+          const pMsg = String(proactErr?.message || proactErr || "");
+          console.log("[Gemini Live] Retrying gemini-4-live with thinking tools (no proactivity):", pMsg.slice(0, 120));
+          try {
+            liveSession = await connectLiveModel("gemini-4-live", true, false);
+          } catch (extErr: any) {
+            const msg = String(extErr?.message || extErr || "");
+            console.log("[Gemini Live] Retrying gemini-4-live in fast default mode:", msg.slice(0, 120));
+            liveSession = await connectLiveModel("gemini-4-live", false, false);
+          }
         }
 
         // If the user switched voices or stopped the call while ai.live.connect was still negotiating, discard this stale session silently
@@ -10316,6 +11148,45 @@ ${buildInternalCognitiveCoreDirective(true, true)}
       }
     });
 
+    // Mid-call cognitive mode switch via sendContextUpdate (keeps call live without disconnecting)
+    socket.on("set_voice_mode", (payload: { cognitiveMode?: string }) => {
+      const allowedModes = new Set(['companion', 'reasoning', 'coder', 'creative', 'planner']);
+      const candidate = String(payload?.cognitiveMode || 'companion').toLowerCase().trim();
+      const targetMode = allowedModes.has(candidate) ? candidate : 'companion';
+      (socket as any).voiceMode = targetMode;
+      socket.emit("voice_mode_updated", { cognitiveMode: targetMode });
+
+      const session = (socket as any).geminiLiveSession;
+      const composeFn = (socket as any).composeLiveVoicePrompt;
+      if (session && typeof composeFn === 'function') {
+        const lang = (socket as any).voiceLanguage || "English";
+        try {
+          if (typeof session.sendContextUpdate === 'function') {
+            session.sendContextUpdate({
+              systemInstruction: composeFn(targetMode, lang),
+            });
+          } else {
+            session.sendRealtimeInput({
+              text: `[Voice Focus Update]: Shift cleanly into ${targetMode} focus from this turn onward.`
+            });
+          }
+        } catch (e) {
+          console.warn("[Gemini Live] Context update fallback for mode switch:", e);
+          try {
+            session.sendRealtimeInput({
+              text: `[Voice Focus Update]: Shift cleanly into ${targetMode} focus from this turn onward.`
+            });
+          } catch {}
+        }
+      }
+    });
+
+    // Clean user-initiated barge-in / stop speaking signal
+    socket.on("voice_interrupt", () => {
+      (socket as any).recentUserVoiceTranscript = "";
+      socket.emit("voice_activity", { state: "listening", label: "Listening..." });
+    });
+
     // Explicit UI language switch during or before an active voice session
     socket.on("set_voice_language", (payload: { language?: string }) => {
       const targetLang = normalizeVoiceLanguage(payload?.language || "English");
@@ -10324,14 +11195,22 @@ ${buildInternalCognitiveCoreDirective(true, true)}
       socket.emit("voice_language_updated", { language: targetLang, source: "ui" });
 
       const session = (socket as any).geminiLiveSession;
+      const composeFn = (socket as any).composeLiveVoicePrompt;
       if (session) {
         try {
-          session.sendRealtimeInput({
-            text:
-              targetLang === "English"
-                ? "[User Instruction]: Switch back to English now and respond in English from this turn onward."
-                : `[User Instruction]: Switch to ${targetLang} now. Respond in ${targetLang} from this turn onward until instructed otherwise.`
-          });
+          if (typeof session.sendContextUpdate === 'function' && typeof composeFn === 'function') {
+            const activeMode = (socket as any).voiceMode || "companion";
+            session.sendContextUpdate({
+              systemInstruction: composeFn(activeMode, targetLang),
+            });
+          } else {
+            session.sendRealtimeInput({
+              text:
+                targetLang === "English"
+                  ? "[User Instruction]: Switch back to English now and respond in English from this turn onward."
+                  : `[User Instruction]: Switch to ${targetLang} now. Respond in ${targetLang} from this turn onward until instructed otherwise.`
+            });
+          }
         } catch (e) {
           console.error("Error sending live language switch instruction:", e);
         }

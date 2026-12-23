@@ -130,6 +130,78 @@ export const TOOLBOX_FUNCTION_CATALOG: FunctionCallingToolMeta[] = [
     requiresAuth: true,
   },
   {
+    id: 'google_drive',
+    functionName: 'google_drive_workspace',
+    displayName: 'Google Drive',
+    category: 'workspace',
+    description: 'Lists and searches your Google Drive files, Docs, Sheets, Slides, and Forms live.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_docs',
+    functionName: 'google_docs_workspace',
+    displayName: 'Google Docs',
+    category: 'workspace',
+    description: 'Reads live text and tables from Google Docs by Document ID.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_sheets',
+    functionName: 'google_sheets_workspace',
+    displayName: 'Google Sheets',
+    category: 'workspace',
+    description: 'Reads live cell ranges and sheet tabs from Google Sheets by Spreadsheet ID.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_slides',
+    functionName: 'google_slides_workspace',
+    displayName: 'Google Slides',
+    category: 'workspace',
+    description: 'Reads slide text and structure from Google Slides presentations.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_tasks',
+    functionName: 'google_tasks_workspace',
+    displayName: 'Google Tasks',
+    category: 'workspace',
+    description: 'Lists Google Tasks; prepares user-confirmed task additions, completions, and deletions.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_forms',
+    functionName: 'google_forms_workspace',
+    displayName: 'Google Forms',
+    category: 'workspace',
+    description: 'Reads Google Forms questions and recent responses by Form ID.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_meet',
+    functionName: 'google_meet_workspace',
+    displayName: 'Google Meet',
+    category: 'workspace',
+    description: 'Looks up Google Meet spaces; prepares user-confirmed new meeting links.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
+    id: 'google_classroom',
+    functionName: 'google_classroom_workspace',
+    displayName: 'Google Classroom',
+    category: 'workspace',
+    description: 'Lists Google Classroom courses, coursework assignments, and announcements.',
+    enabled: true,
+    requiresAuth: true,
+  },
+  {
     id: 'automations',
     functionName: 'manage_automations',
     displayName: 'Automations',
@@ -1355,6 +1427,581 @@ export async function executeContactsReadServer(
   }
 }
 
+function escapeDriveQueryValue(raw: string): string {
+  return raw.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function isSafeGoogleId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{4,160}$/.test(id.trim());
+}
+
+export async function executeDriveListServer(
+  accessToken: string | undefined,
+  options: { query?: string; mimeType?: string; maxResults?: number } = {}
+): Promise<{
+  files?: Array<{ id: string; name: string; mimeType: string; modifiedTime?: string; webViewLink?: string; size?: string }>;
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to browse your Google Drive files with your permission.',
+    };
+  }
+  try {
+    const pageSize = String(Math.max(1, Math.min(30, options.maxResults ?? 15)));
+    const clauses: string[] = ['trashed = false'];
+    if (options.query?.trim()) {
+      clauses.push(`name contains '${escapeDriveQueryValue(options.query.trim())}'`);
+    }
+    if (options.mimeType?.trim()) {
+      clauses.push(`mimeType = '${escapeDriveQueryValue(options.mimeType.trim())}'`);
+    }
+    const params = new URLSearchParams({
+      q: clauses.join(' and '),
+      pageSize,
+      orderBy: 'modifiedTime desc',
+      fields: 'files(id,name,mimeType,modifiedTime,webViewLink,size)',
+    });
+    const data = await googleWorkspaceFetch(
+      `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+      accessToken
+    );
+    const files = Array.isArray(data.files)
+      ? data.files.map((f: any) => ({
+          id: String(f.id || ''),
+          name: String(f.name || 'Untitled file'),
+          mimeType: String(f.mimeType || ''),
+          modifiedTime: f.modifiedTime ? String(f.modifiedTime) : undefined,
+          webViewLink: f.webViewLink ? String(f.webViewLink) : undefined,
+          size: f.size ? String(f.size) : undefined,
+        }))
+      : [];
+    return { files };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Drive permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Drive list failed' };
+  }
+}
+
+export async function executeDocReadServer(
+  accessToken: string | undefined,
+  documentId: string
+): Promise<{
+  document?: { documentId: string; title: string; text: string };
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to read Google Docs with your permission.',
+    };
+  }
+  const cleanId = String(documentId || '').trim();
+  if (!isSafeGoogleId(cleanId)) {
+    return { error: 'Please provide a valid Google Doc ID.' };
+  }
+  try {
+    const doc = await googleWorkspaceFetch(
+      `https://docs.googleapis.com/v1/documents/${encodeURIComponent(cleanId)}`,
+      accessToken
+    );
+    const chunks: string[] = [];
+    const extractElements = (content: any[]) => {
+      for (const el of content) {
+        if (el?.paragraph?.elements && Array.isArray(el.paragraph.elements)) {
+          const line = el.paragraph.elements
+            .map((pe: any) => pe?.textRun?.content || '')
+            .join('');
+          if (line.trim()) chunks.push(line.replace(/\r?\n/g, ' ').trim());
+        } else if (el?.table?.tableRows && Array.isArray(el.table.tableRows)) {
+          for (const row of el.table.tableRows) {
+            const cells = (row.tableCells || []).map((cell: any) => {
+              const inner: string[] = [];
+              for (const ce of cell.content || []) {
+                if (ce?.paragraph?.elements) {
+                  inner.push(ce.paragraph.elements.map((pe: any) => pe?.textRun?.content || '').join('').trim());
+                }
+              }
+              return inner.filter(Boolean).join(' ');
+            });
+            if (cells.some(Boolean)) chunks.push(cells.join(' | '));
+          }
+        }
+      }
+    };
+    if (Array.isArray(doc?.body?.content)) extractElements(doc.body.content);
+    return {
+      document: {
+        documentId: cleanId,
+        title: String(doc?.title || 'Untitled Document'),
+        text: chunks.join('\n\n').slice(0, 12000),
+      },
+    };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Docs permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Docs read failed' };
+  }
+}
+
+export async function executeSheetReadServer(
+  accessToken: string | undefined,
+  spreadsheetId: string,
+  range?: string
+): Promise<{
+  sheet?: { spreadsheetId: string; title: string; sheetTitles: string[]; activeSheet: string; values: string[][] };
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to read Google Sheets with your permission.',
+    };
+  }
+  const cleanId = String(spreadsheetId || '').trim();
+  if (!isSafeGoogleId(cleanId)) {
+    return { error: 'Please provide a valid Google Sheet ID.' };
+  }
+  try {
+    const meta = await googleWorkspaceFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}?fields=properties.title,sheets.properties.title`,
+      accessToken
+    );
+    const sheetTitles: string[] = Array.isArray(meta?.sheets)
+      ? meta.sheets.map((s: any) => String(s?.properties?.title || '')).filter(Boolean)
+      : [];
+    const activeSheet = range?.trim() || (sheetTitles[0] ? `'${sheetTitles[0].replace(/'/g, "''")}'!A1:Z50` : 'A1:Z50');
+    const valuesData = await googleWorkspaceFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(cleanId)}/values/${encodeURIComponent(activeSheet)}`,
+      accessToken
+    );
+    const values: string[][] = Array.isArray(valuesData?.values)
+      ? valuesData.values.slice(0, 50).map((r: any) => (Array.isArray(r) ? r.slice(0, 20).map(String) : []))
+      : [];
+    return {
+      sheet: {
+        spreadsheetId: cleanId,
+        title: String(meta?.properties?.title || 'Untitled Spreadsheet'),
+        sheetTitles,
+        activeSheet,
+        values,
+      },
+    };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Sheets permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Sheets read failed' };
+  }
+}
+
+export async function executeSlidesReadServer(
+  accessToken: string | undefined,
+  presentationId: string
+): Promise<{
+  presentation?: { presentationId: string; title: string; slides: Array<{ index: number; objectId: string; text: string }> };
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to read Google Slides with your permission.',
+    };
+  }
+  const cleanId = String(presentationId || '').trim();
+  if (!isSafeGoogleId(cleanId)) {
+    return { error: 'Please provide a valid Google Slides presentation ID.' };
+  }
+  try {
+    const pres = await googleWorkspaceFetch(
+      `https://slides.googleapis.com/v1/presentations/${encodeURIComponent(cleanId)}`,
+      accessToken
+    );
+    const rawSlides: any[] = Array.isArray(pres?.slides) ? pres.slides.slice(0, 40) : [];
+    const slides = rawSlides.map((slide, idx) => {
+      const parts: string[] = [];
+      for (const el of slide?.pageElements || []) {
+        const textEls = el?.shape?.text?.textElements;
+        if (Array.isArray(textEls)) {
+          const t = textEls.map((te: any) => te?.textRun?.content || '').join('').trim();
+          if (t) parts.push(t);
+        }
+      }
+      return {
+        index: idx + 1,
+        objectId: String(slide?.objectId || `slide-${idx + 1}`),
+        text: parts.join('\n').slice(0, 2000),
+      };
+    });
+    return {
+      presentation: {
+        presentationId: cleanId,
+        title: String(pres?.title || 'Untitled Presentation'),
+        slides,
+      },
+    };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Slides permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Slides read failed' };
+  }
+}
+
+export async function executeTasksReadServer(
+  accessToken: string | undefined,
+  options: { taskListId?: string; showCompleted?: boolean } = {}
+): Promise<{
+  taskLists?: Array<{ id: string; title: string }>;
+  activeListId?: string;
+  tasks?: Array<{ id: string; taskListId: string; title: string; notes?: string; due?: string; status: 'needsAction' | 'completed' }>;
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to view your Google Tasks with your permission.',
+    };
+  }
+  try {
+    const listsData = await googleWorkspaceFetch(
+      'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=20',
+      accessToken
+    );
+    const taskLists = Array.isArray(listsData?.items)
+      ? listsData.items.map((l: any) => ({
+          id: String(l.id || ''),
+          title: String(l.title || 'My Tasks'),
+        }))
+      : [];
+    const activeListId = options.taskListId?.trim() || taskLists[0]?.id || '@default';
+    const params = new URLSearchParams({
+      maxResults: '40',
+      showCompleted: options.showCompleted ? 'true' : 'false',
+      showHidden: 'false',
+    });
+    const tasksData = await googleWorkspaceFetch(
+      `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(activeListId)}/tasks?${params.toString()}`,
+      accessToken
+    );
+    const tasks = Array.isArray(tasksData?.items)
+      ? tasksData.items
+          .filter((t: any) => t && t.id && !t.deleted)
+          .map((t: any) => ({
+            id: String(t.id),
+            taskListId: activeListId,
+            title: String(t.title || '(Untitled task)'),
+            notes: t.notes ? String(t.notes) : '',
+            due: t.due ? String(t.due) : '',
+            status: t.status === 'completed' ? 'completed' as const : 'needsAction' as const,
+          }))
+      : [];
+    return { taskLists, activeListId, tasks };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Tasks permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Tasks read failed' };
+  }
+}
+
+export async function executeFormReadServer(
+  accessToken: string | undefined,
+  formId: string
+): Promise<{
+  form?: {
+    formId: string;
+    title: string;
+    description?: string;
+    responderUri?: string;
+    questions: Array<{ itemId: string; title: string; kind: string; required?: boolean }>;
+    responses: Array<{
+      responseId: string;
+      submittedAt?: string;
+      respondentEmail?: string;
+      answers: Array<{ questionId: string; value: string }>;
+    }>;
+    responseCount: number;
+  };
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to view Google Forms and responses with your permission.',
+    };
+  }
+  const cleanId = String(formId || '').trim();
+  if (!isSafeGoogleId(cleanId)) {
+    return { error: 'Please provide a valid Google Form ID.' };
+  }
+  try {
+    const formData = await googleWorkspaceFetch(
+      `https://forms.googleapis.com/v1/forms/${encodeURIComponent(cleanId)}`,
+      accessToken
+    );
+    const items: any[] = Array.isArray(formData?.items) ? formData.items : [];
+    const questions = items
+      .filter((it) => it && it.questionItem?.question)
+      .slice(0, 50)
+      .map((it: any) => {
+        const q = it.questionItem.question;
+        const kind = q.choiceQuestion
+          ? `choice (${q.choiceQuestion.type || 'MULTIPLE_CHOICE'})`
+          : q.textQuestion
+            ? q.textQuestion.paragraph
+              ? 'paragraph'
+              : 'short_text'
+            : q.scaleQuestion
+              ? 'scale'
+              : q.dateQuestion
+                ? 'date'
+                : q.timeQuestion
+                  ? 'time'
+                  : q.fileUploadQuestion
+                    ? 'file_upload'
+                    : 'question';
+        return {
+          itemId: String(it.itemId || q.questionId || ''),
+          title: String(it.title || 'Untitled question'),
+          kind,
+          required: Boolean(q.required),
+        };
+      });
+
+    let rawResponses: any[] = [];
+    try {
+      const respData = await googleWorkspaceFetch(
+        `https://forms.googleapis.com/v1/forms/${encodeURIComponent(cleanId)}/responses?pageSize=25`,
+        accessToken
+      );
+      if (Array.isArray(respData?.responses)) rawResponses = respData.responses;
+    } catch {
+      // Responses may be unavailable if the user can view structure only
+    }
+
+    const responses = rawResponses.map((r: any) => {
+      const answersObj = r?.answers && typeof r.answers === 'object' ? r.answers : {};
+      const answers = Object.entries(answersObj).map(([qId, val]: [string, any]) => {
+        const values = Array.isArray(val?.textAnswers?.answers)
+          ? val.textAnswers.answers.map((a: any) => String(a?.value || '')).filter(Boolean)
+          : [];
+        return { questionId: qId, value: values.join(', ') };
+      });
+      return {
+        responseId: String(r?.responseId || ''),
+        submittedAt: r?.lastSubmittedTime || r?.createTime ? String(r.lastSubmittedTime || r.createTime) : undefined,
+        respondentEmail: r?.respondentEmail ? String(r.respondentEmail) : undefined,
+        answers,
+      };
+    });
+
+    return {
+      form: {
+        formId: cleanId,
+        title: String(formData?.info?.title || formData?.info?.documentTitle || 'Untitled Form'),
+        description: formData?.info?.description ? String(formData.info.description) : undefined,
+        responderUri: formData?.responderUri ? String(formData.responderUri) : undefined,
+        questions,
+        responses,
+        responseCount: responses.length,
+      },
+    };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Forms permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Forms read failed' };
+  }
+}
+
+export async function executeMeetLookupServer(
+  accessToken: string | undefined,
+  meetingCodeOrName: string
+): Promise<{
+  space?: { name: string; meetingUri: string; meetingCode: string; accessType?: string };
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to view or create Google Meet spaces with your permission.',
+    };
+  }
+  const cleaned = String(meetingCodeOrName || '')
+    .trim()
+    .replace(/^https?:\/\/meet\.google\.com\//i, '')
+    .replace(/^spaces\//i, '')
+    .split(/[?#]/)[0]
+    .trim();
+  if (!/^[a-zA-Z0-9_-]{3,80}$/.test(cleaned)) {
+    return { error: 'Enter a valid Google Meet code (e.g. abc-defg-hij) or space ID.' };
+  }
+  try {
+    const space = await googleWorkspaceFetch(
+      `https://meet.googleapis.com/v2/spaces/${encodeURIComponent(cleaned)}`,
+      accessToken
+    );
+    return {
+      space: {
+        name: String(space?.name || `spaces/${cleaned}`),
+        meetingUri: String(space?.meetingUri || `https://meet.google.com/${cleaned}`),
+        meetingCode: String(space?.meetingCode || cleaned),
+        accessType: space?.config?.accessType ? String(space.config.accessType) : undefined,
+      },
+    };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Meet permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Meet lookup failed' };
+  }
+}
+
+export async function executeClassroomReadServer(
+  accessToken: string | undefined,
+  options: { courseId?: string } = {}
+): Promise<{
+  courses?: Array<{
+    id: string;
+    name: string;
+    section?: string;
+    descriptionHeading?: string;
+    alternateLink?: string;
+    courseState?: string;
+  }>;
+  courseWork?: Array<{
+    id: string;
+    title: string;
+    description?: string;
+    dueDate?: string;
+    maxPoints?: number;
+    alternateLink?: string;
+    state?: string;
+  }>;
+  announcements?: Array<{
+    id: string;
+    text: string;
+    creationTime?: string;
+    alternateLink?: string;
+  }>;
+  needsAuth?: boolean;
+  authMessage?: string;
+  error?: string;
+}> {
+  if (!accessToken) {
+    return {
+      needsAuth: true,
+      authMessage: 'Sign in with Google to view your Google Classroom courses with your permission.',
+    };
+  }
+  try {
+    const cleanCourseId = options.courseId?.trim();
+    if (cleanCourseId) {
+      if (!isSafeGoogleId(cleanCourseId)) {
+        return { error: 'Please provide a valid Classroom course ID.' };
+      }
+      const [workRes, annRes] = await Promise.allSettled([
+        googleWorkspaceFetch(
+          `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(cleanCourseId)}/courseWork?pageSize=20`,
+          accessToken
+        ),
+        googleWorkspaceFetch(
+          `https://classroom.googleapis.com/v1/courses/${encodeURIComponent(cleanCourseId)}/announcements?pageSize=15`,
+          accessToken
+        ),
+      ]);
+      const courseWork =
+        workRes.status === 'fulfilled' && Array.isArray(workRes.value?.courseWork)
+          ? workRes.value.courseWork.map((w: any) => ({
+              id: String(w.id || ''),
+              title: String(w.title || 'Untitled assignment'),
+              description: w.description ? String(w.description).slice(0, 400) : undefined,
+              dueDate: w.dueDate
+                ? `${w.dueDate.year}-${String(w.dueDate.month).padStart(2, '0')}-${String(w.dueDate.day).padStart(2, '0')}`
+                : undefined,
+              maxPoints: typeof w.maxPoints === 'number' ? w.maxPoints : undefined,
+              alternateLink: w.alternateLink ? String(w.alternateLink) : undefined,
+              state: w.state ? String(w.state) : undefined,
+            }))
+          : [];
+      const announcements =
+        annRes.status === 'fulfilled' && Array.isArray(annRes.value?.announcements)
+          ? annRes.value.announcements.map((a: any) => ({
+              id: String(a.id || ''),
+              text: String(a.text || '').slice(0, 600),
+              creationTime: a.creationTime ? String(a.creationTime) : undefined,
+              alternateLink: a.alternateLink ? String(a.alternateLink) : undefined,
+            }))
+          : [];
+      return { courseWork, announcements };
+    }
+
+    const data = await googleWorkspaceFetch(
+      'https://classroom.googleapis.com/v1/courses?pageSize=20',
+      accessToken
+    );
+    const courses = Array.isArray(data?.courses)
+      ? data.courses.map((c: any) => ({
+          id: String(c.id || ''),
+          name: String(c.name || 'Untitled course'),
+          section: c.section ? String(c.section) : undefined,
+          descriptionHeading: c.descriptionHeading ? String(c.descriptionHeading) : undefined,
+          alternateLink: c.alternateLink ? String(c.alternateLink) : undefined,
+          courseState: c.courseState ? String(c.courseState) : undefined,
+        }))
+      : [];
+    return { courses };
+  } catch (err: any) {
+    if (err?.status === 401 || err?.status === 403) {
+      return {
+        needsAuth: true,
+        authMessage: 'Google Classroom permission expired or missing. Please reconnect with Google.',
+      };
+    }
+    return { error: err?.message || 'Google Classroom read failed' };
+  }
+}
+
 // ============================================================================
 // PLUGIN INTEGRATIONS (SSRF-SAFE EXTERNAL HTTP JSON RUNNER)
 // ============================================================================
@@ -2542,23 +3189,115 @@ export async function searchAcademicPapers(params: {
     return { query: q, papers: [], error: 'Research query is required.' };
   }
 
-  // Query OpenAlex, Crossref, and arXiv in parallel for fast resilient scholarly retrieval
+  // Race fast scholarly providers and return immediately when the first returns papers
   const oaSort = sortBy === 'relevance' ? '' : '&sort=publication_date:desc';
   const oaUrl = `https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=${maxResults}${oaSort}&mailto=inansdaniel@gmail.com`;
   const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(q)}&rows=${maxResults}&mailto=inansdaniel@gmail.com`;
   const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${maxResults}&sortBy=${sortBy}&sortOrder=descending`;
+  const europePmcUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(q)}&format=json&pageSize=${maxResults}`;
+  const doajUrl = `https://doaj.org/api/search/articles/${encodeURIComponent(q)}?pageSize=${maxResults}`;
 
-  const [oaSettled, crSettled, axSettled] = await Promise.allSettled([
-    fetch(oaUrl, { headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' }, signal: AbortSignal.timeout(6500) })
-      .then((r) => (r.ok ? r.json() : null)),
-    fetch(crUrl, { headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' }, signal: AbortSignal.timeout(7000) })
-      .then((r) => (r.ok ? r.json() : null)),
-    fetch(arxivUrl, { headers: { 'User-Agent': 'InansCompanion/1.0' }, signal: AbortSignal.timeout(6500) })
-      .then((r) => (r.ok ? r.text() : '')),
-  ]);
+  const fetchArxiv = async () => {
+    const res = await fetch(arxivUrl, {
+      headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) throw new Error(`arXiv ${res.status}`);
+    const xml = await res.text();
+    const entryMatches = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
+    const extractTag = (block: string, tag: string) => {
+      const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+      return m ? decodeHtmlEntities(m[1].replace(/\s+/g, ' ').trim()) : '';
+    };
+    const papers = entryMatches.slice(0, maxResults).map((entry) => {
+      const rawId = extractTag(entry, 'id');
+      const shortId = rawId.split('/abs/').pop() || rawId;
+      const title = extractTag(entry, 'title');
+      const published = extractTag(entry, 'published').slice(0, 10);
+      const summary = extractTag(entry, 'summary').slice(0, 480);
+      const authorMatches = entry.match(/<author>\s*<name>([\s\S]*?)<\/name>[\s\S]*?<\/author>/gi) || [];
+      const authors = authorMatches
+        .slice(0, 5)
+        .map((a) => decodeHtmlEntities(a.replace(/<\/?[^>]+>/g, '').trim()));
+      const pdfMatch = entry.match(/<link[^>]*title=["']pdf["'][^>]*href=["']([^"']+)["']/i);
+      const pdfUrl = pdfMatch ? pdfMatch[1] : rawId.replace('/abs/', '/pdf/');
+      return { id: shortId, title, authors, published, summary, abstractUrl: rawId, pdfUrl };
+    }).filter((p) => p.title);
+    if (papers.length === 0) throw new Error('arXiv empty');
+    return papers;
+  };
 
-  if (oaSettled.status === 'fulfilled' && Array.isArray(oaSettled.value?.results) && oaSettled.value.results.length > 0) {
-    const papers = oaSettled.value.results.slice(0, maxResults).map((w: any) => {
+  const fetchEuropePmc = async () => {
+    const res = await fetch(europePmcUrl, {
+      headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(`EuropePMC ${res.status}`);
+    const data: any = await res.json();
+    const list = Array.isArray(data?.resultList?.result) ? data.resultList.result : [];
+    const papers = list.slice(0, maxResults).map((it: any) => {
+      const pmid = String(it.pmid || it.id || '');
+      const doi = it.doi ? String(it.doi) : '';
+      const abstractUrl = doi
+        ? `https://doi.org/${doi}`
+        : (it.source && pmid ? `https://europepmc.org/article/${it.source}/${pmid}` : 'https://europepmc.org');
+      const authorList = typeof it.authorString === 'string'
+        ? it.authorString.split(',').map((a: string) => a.trim()).filter(Boolean).slice(0, 5)
+        : [];
+      return {
+        id: doi || pmid,
+        title: stripTags(String(it.title || 'Untitled Research Work')),
+        authors: authorList,
+        published: String(it.firstPublicationDate || it.pubYear || ''),
+        summary: stripTags(String(it.abstractText || '')).slice(0, 480) ||
+          `Published in ${it.journalTitle || 'Europe PMC'}${it.pubYear ? ` (${it.pubYear})` : ''}`,
+        abstractUrl,
+        pdfUrl: it.pmcid ? `https://europepmc.org/articles/${it.pmcid}?pdf=render` : undefined,
+      };
+    }).filter((p: any) => p.title);
+    if (papers.length === 0) throw new Error('EuropePMC empty');
+    return papers;
+  };
+
+  const fetchDoaj = async () => {
+    const res = await fetch(doajUrl, {
+      headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(`DOAJ ${res.status}`);
+    const data: any = await res.json();
+    const list = Array.isArray(data?.results) ? data.results : [];
+    const papers = list.slice(0, maxResults).map((r: any) => {
+      const b = r?.bibjson || {};
+      const authors = Array.isArray(b.author)
+        ? b.author.slice(0, 5).map((a: any) => String(a?.name || '').trim()).filter(Boolean)
+        : [];
+      const doiObj = Array.isArray(b.identifier) ? b.identifier.find((id: any) => id?.type === 'doi') : null;
+      const fulltextLink = Array.isArray(b.link) ? b.link.find((l: any) => l?.type === 'fulltext')?.url : '';
+      const landingUrl = fulltextLink || (doiObj?.id ? `https://doi.org/${doiObj.id}` : '');
+      return {
+        id: String(doiObj?.id || r?.id || ''),
+        title: stripTags(String(b.title || 'Open-Access Article')),
+        authors,
+        published: String(b.year || ''),
+        summary: stripTags(String(b.abstract || '')).slice(0, 480) ||
+          `Published in ${b.journal?.title || 'Open-Access Journal'}${b.year ? ` (${b.year})` : ''}`,
+        abstractUrl: String(landingUrl || 'https://doaj.org'),
+      };
+    }).filter((p: any) => p.title);
+    if (papers.length === 0) throw new Error('DOAJ empty');
+    return papers;
+  };
+
+  const fetchOpenAlex = async () => {
+    const res = await fetch(oaUrl, {
+      headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) throw new Error(`OpenAlex ${res.status}`);
+    const data: any = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const papers = results.slice(0, maxResults).map((w: any) => {
       const abstract = reconstructOpenAlexAbstract(w.abstract_inverted_index);
       const authors = Array.isArray(w.authorships)
         ? w.authorships.slice(0, 5).map((a: any) => a?.author?.display_name).filter(Boolean)
@@ -2574,38 +3313,20 @@ export async function searchAcademicPapers(params: {
         abstractUrl: String(landingUrl),
         pdfUrl: pdfUrl ? String(pdfUrl) : undefined,
       };
+    }).filter((p: any) => p.title);
+    if (papers.length === 0) throw new Error('OpenAlex empty');
+    return papers;
+  };
+
+  const fetchCrossref = async () => {
+    const res = await fetch(crUrl, {
+      headers: { 'User-Agent': 'InansCompanion/1.0 (mailto:inansdaniel@gmail.com)' },
+      signal: AbortSignal.timeout(3800),
     });
-    return { query: q, papers };
-  }
-
-  if (axSettled.status === 'fulfilled' && typeof axSettled.value === 'string' && axSettled.value) {
-    const xml = axSettled.value;
-    const entryMatches = xml.match(/<entry>[\s\S]*?<\/entry>/gi) || [];
-    const extractTag = (block: string, tag: string) => {
-      const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-      return m ? decodeHtmlEntities(m[1].replace(/\s+/g, ' ').trim()) : '';
-    };
-    if (entryMatches.length > 0) {
-      const papers = entryMatches.slice(0, maxResults).map((entry) => {
-        const rawId = extractTag(entry, 'id');
-        const shortId = rawId.split('/abs/').pop() || rawId;
-        const title = extractTag(entry, 'title');
-        const published = extractTag(entry, 'published').slice(0, 10);
-        const summary = extractTag(entry, 'summary').slice(0, 480);
-        const authorMatches = entry.match(/<author>\s*<name>([\s\S]*?)<\/name>[\s\S]*?<\/author>/gi) || [];
-        const authors = authorMatches
-          .slice(0, 5)
-          .map((a) => decodeHtmlEntities(a.replace(/<\/?[^>]+>/g, '').trim()));
-        const pdfMatch = entry.match(/<link[^>]*title=["']pdf["'][^>]*href=["']([^"']+)["']/i);
-        const pdfUrl = pdfMatch ? pdfMatch[1] : rawId.replace('/abs/', '/pdf/');
-        return { id: shortId, title, authors, published, summary, abstractUrl: rawId, pdfUrl };
-      });
-      return { query: q, papers };
-    }
-  }
-
-  if (crSettled.status === 'fulfilled' && Array.isArray(crSettled.value?.message?.items) && crSettled.value.message.items.length > 0) {
-    const papers = crSettled.value.message.items.slice(0, maxResults).map((it: any) => ({
+    if (!res.ok) throw new Error(`Crossref ${res.status}`);
+    const data: any = await res.json();
+    const items = Array.isArray(data?.message?.items) ? data.message.items : [];
+    const papers = items.slice(0, maxResults).map((it: any) => ({
       id: String(it.DOI || ''),
       title: Array.isArray(it.title) && it.title[0] ? String(it.title[0]) : 'Research Publication',
       authors: Array.isArray(it.author)
@@ -2616,11 +3337,23 @@ export async function searchAcademicPapers(params: {
         : '',
       summary: stripTags(String(it.abstract || '')).slice(0, 480) || `Published in ${it['container-title']?.[0] || 'Journal'}`,
       abstractUrl: String(it.URL || (it.DOI ? `https://doi.org/${it.DOI}` : '')),
-    }));
-    return { query: q, papers };
-  }
+    })).filter((p: any) => p.title);
+    if (papers.length === 0) throw new Error('Crossref empty');
+    return papers;
+  };
 
-  return { query: q, papers: [], error: 'Academic search providers are temporarily unreachable.' };
+  try {
+    const papers = await Promise.any([
+      fetchArxiv(),
+      fetchEuropePmc(),
+      fetchDoaj(),
+      fetchOpenAlex(),
+      fetchCrossref(),
+    ]);
+    return { query: q, papers };
+  } catch {
+    return { query: q, papers: [], error: 'Academic search providers are temporarily unreachable.' };
+  }
 }
 
 // ============================================================================
@@ -2678,9 +3411,17 @@ export async function lookupWikipediaOrHeadlines(params: {
   }
 
   // news_headlines
-  const topic = params.topic || 'world';
+  const rawTopic = String(params.topic || params.query || 'world').trim().toLowerCase();
+  const normalizedTopic: 'world' | 'tech' | 'science' | 'business' =
+    /\b(tech|technology|software|ai|computing|cyber|startup|dev)\b/i.test(rawTopic)
+      ? 'tech'
+      : /\b(science|scientific|health|medicine|climate|space|physics|biology|environment)\b/i.test(rawTopic)
+        ? 'science'
+        : /\b(business|finance|economy|market|markets|stock|stocks|crypto)\b/i.test(rawTopic)
+          ? 'business'
+          : 'world';
   try {
-    if (topic === 'tech') {
+    if (normalizedTopic === 'tech') {
       const topIdsRes = await fetch('https://hacker-news.firebaseio.com/v0/topstories.json', {
         signal: AbortSignal.timeout(7000),
       });
@@ -2707,22 +3448,26 @@ export async function lookupWikipediaOrHeadlines(params: {
                 : undefined,
             source: 'Hacker News',
           }));
-        return { mode, query: topic, headlines };
+        if (headlines.length > 0) {
+          return { mode, query: normalizedTopic, headlines };
+        }
       }
     }
 
     const bbcSection =
-      topic === 'science'
+      normalizedTopic === 'science'
         ? 'science_and_environment'
-        : topic === 'business'
+        : normalizedTopic === 'business'
           ? 'business'
-          : 'world';
+          : normalizedTopic === 'tech'
+            ? 'technology'
+            : 'world';
     const rssRes = await fetch(`https://feeds.bbci.co.uk/news/${bbcSection}/rss.xml`, {
       headers: { 'User-Agent': 'InansCompanion/1.0' },
       signal: AbortSignal.timeout(8000),
     });
     if (!rssRes.ok) {
-      return { mode, query: topic, error: `News feed returned HTTP ${rssRes.status}` };
+      return { mode, query: normalizedTopic, error: `News feed returned HTTP ${rssRes.status}` };
     }
     const xml = await rssRes.text();
     const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
@@ -2734,11 +3479,11 @@ export async function lookupWikipediaOrHeadlines(params: {
       title: extractRss(it, 'title'),
       url: extractRss(it, 'link'),
       publishedAt: extractRss(it, 'pubDate'),
-      source: `BBC News (${topic})`,
+      source: `BBC News (${normalizedTopic})`,
     }));
-    return { mode, query: topic, headlines };
+    return { mode, query: normalizedTopic, headlines };
   } catch (err: any) {
-    return { mode, query: topic, error: err?.message || 'Headlines fetch failed.' };
+    return { mode, query: normalizedTopic, error: err?.message || 'Headlines fetch failed.' };
   }
 }
 

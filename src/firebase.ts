@@ -19,20 +19,33 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with the provisioned named database ID (passing firestoreDatabaseId explicitly).
-// Uses default SDK transport (experimentalAutoDetectLongPolling: true) so streaming works fast
-// and long-polling is only used automatically if a buffering proxy is actually detected.
+// Initialize Firestore with the provisioned named database ID and auto-detected long-polling
+// so healthy browsers use fast streaming WebChannel while preview iframes or restrictive proxies
+// automatically fall back to long-polling without 10-second handshake timeouts.
 const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
 
-export const db: Firestore = configuredDatabaseId
-  ? getFirestore(app, configuredDatabaseId)
-  : getFirestore(app);
+export const db: Firestore = (() => {
+  const settings = {
+    experimentalAutoDetectLongPolling: true,
+    ignoreUndefinedProperties: true,
+  };
+  try {
+    return configuredDatabaseId
+      ? initializeFirestore(app, settings, configuredDatabaseId)
+      : initializeFirestore(app, settings);
+  } catch {
+    return configuredDatabaseId
+      ? getFirestore(app, configuredDatabaseId)
+      : getFirestore(app);
+  }
+})();
 
 // Initialize Auth with resilient persistence fallback chain and explicit popup/redirect resolver
 export const auth: Auth = (() => {
@@ -56,12 +69,23 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/contacts',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/documents.readonly',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+  'https://www.googleapis.com/auth/presentations.readonly',
+  'https://www.googleapis.com/auth/tasks',
+  'https://www.googleapis.com/auth/forms.body.readonly',
+  'https://www.googleapis.com/auth/forms.responses.readonly',
+  'https://www.googleapis.com/auth/meetings.space.readonly',
+  'https://www.googleapis.com/auth/meetings.space.created',
+  'https://www.googleapis.com/auth/classroom.courses.readonly',
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+  'https://www.googleapis.com/auth/classroom.announcements.readonly',
 ] as const;
 
+// Keep standard Firebase Sign-In clean (profile + email only) so basic login is never blocked
+// by Workspace scope prompts. All 16 Workspace scopes are requested explicitly in connectGoogleWorkspace().
 export const googleProvider = new GoogleAuthProvider();
-for (const scope of WORKSPACE_SCOPES) {
-  googleProvider.addScope(scope);
-}
 googleProvider.setCustomParameters({
   prompt: 'select_account',
 });
@@ -176,7 +200,7 @@ async function verifyFirestoreConfigOverRest(): Promise<'valid' | 'invalid-confi
   const dbSegment = encodeURIComponent(configuredDatabaseId || '(default)');
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbSegment}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), 3500) : null;
   try {
     const res = await fetch(url, {
       method: 'GET',
@@ -198,49 +222,43 @@ async function verifyFirestoreConfigOverRest(): Promise<'valid' | 'invalid-confi
   }
 }
 
-async function testConnection(isRetry = false): Promise<void> {
+async function testConnection(): Promise<void> {
   if (typeof window === 'undefined') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     scheduleOnlineConnectionTest();
     return;
   }
-  if (connectionCheckInFlight && !isRetry) {
+  if (connectionCheckInFlight) {
     return connectionCheckInFlight;
   }
 
   const run = (async () => {
+    const restState = await verifyFirestoreConfigOverRest();
+    if (restState === 'network-unreachable') {
+      scheduleOnlineConnectionTest();
+      return;
+    }
+    if (restState === 'invalid-config') {
+      console.error('Please check your Firebase configuration.');
+      return;
+    }
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
     } catch (error) {
-      if (error instanceof Error && error.message.includes('the client is offline')) {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          scheduleOnlineConnectionTest();
-          return;
-        }
-        const restState = await verifyFirestoreConfigOverRest();
-        if (restState === 'network-unreachable') {
-          scheduleOnlineConnectionTest();
-          return;
-        }
-        if (restState === 'valid' && !isRetry) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          await testConnection(true);
-          return;
-        }
-        if (restState === 'invalid-config') {
-          console.error('Please check your Firebase configuration.');
-        }
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      if (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions')) {
+        // Expected when unauthenticated against default-deny /test/connection rules
+        return;
+      }
+      if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('10 seconds')) {
+        scheduleOnlineConnectionTest();
       }
     }
   })().finally(() => {
-    if (!isRetry) {
-      connectionCheckInFlight = null;
-    }
+    connectionCheckInFlight = null;
   });
 
-  if (!isRetry) {
-    connectionCheckInFlight = run;
-  }
+  connectionCheckInFlight = run;
   return run;
 }
 
@@ -458,7 +476,7 @@ export async function connectGoogleWorkspace(): Promise<{ user: User; accessToke
   const result = await signInWithPopup(auth, workspaceProvider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   if (!credential?.accessToken) {
-    throw new Error('Google sign-in completed, but no Workspace permission token was returned. Please grant Gmail, Calendar, and Contacts access when prompted.');
+    throw new Error('Google sign-in completed, but no Workspace permission token was returned. Please grant access to Google Workspace when prompted.');
   }
   setWorkspaceAccessToken(credential.accessToken);
   return { user: result.user, accessToken: credential.accessToken };

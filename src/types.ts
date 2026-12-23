@@ -49,6 +49,14 @@ export type ToolType =
   | 'gmail_workspace'
   | 'google_calendar'
   | 'google_contacts'
+  | 'google_drive'
+  | 'google_docs'
+  | 'google_sheets'
+  | 'google_slides'
+  | 'google_tasks'
+  | 'google_forms'
+  | 'google_meet'
+  | 'google_classroom'
   | 'automation'
   | 'plugin_integration'
   | 'computer_use'
@@ -379,13 +387,113 @@ export interface DiscussionRecallResult {
 
 export interface WorkspacePendingConfirmation {
   confirmationId: string;
-  service: 'gmail' | 'calendar' | 'contacts';
+  service: 'gmail' | 'calendar' | 'contacts' | 'tasks' | 'meet';
   action: string;
   title: string;
   description: string;
   payload: Record<string, any>;
   status?: 'pending' | 'confirmed' | 'cancelled' | 'failed';
   resultNote?: string;
+}
+
+export interface WorkspaceDriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+  size?: string;
+}
+
+export interface WorkspaceDocPreview {
+  documentId: string;
+  title: string;
+  text: string;
+}
+
+export interface WorkspaceSheetPreview {
+  spreadsheetId: string;
+  title: string;
+  sheetTitles: string[];
+  activeSheet: string;
+  values: string[][];
+}
+
+export interface WorkspaceSlidePreview {
+  presentationId: string;
+  title: string;
+  slides: Array<{ index: number; objectId: string; text: string }>;
+}
+
+export interface WorkspaceTaskListItem {
+  id: string;
+  title: string;
+}
+
+export interface WorkspaceTaskItem {
+  id: string;
+  taskListId: string;
+  title: string;
+  notes?: string;
+  due?: string;
+  status: 'needsAction' | 'completed';
+}
+
+export interface WorkspaceFormQuestionItem {
+  itemId: string;
+  title: string;
+  kind: string;
+  required?: boolean;
+}
+
+export interface WorkspaceFormResponseItem {
+  responseId: string;
+  submittedAt?: string;
+  respondentEmail?: string;
+  answers: Array<{ questionId: string; value: string }>;
+}
+
+export interface WorkspaceFormPreview {
+  formId: string;
+  title: string;
+  description?: string;
+  responderUri?: string;
+  questions: WorkspaceFormQuestionItem[];
+  responses: WorkspaceFormResponseItem[];
+  responseCount: number;
+}
+
+export interface WorkspaceMeetSpaceItem {
+  name: string;
+  meetingUri: string;
+  meetingCode: string;
+  accessType?: string;
+}
+
+export interface WorkspaceClassroomCourseItem {
+  id: string;
+  name: string;
+  section?: string;
+  descriptionHeading?: string;
+  alternateLink?: string;
+  courseState?: string;
+}
+
+export interface WorkspaceClassroomCourseWorkItem {
+  id: string;
+  title: string;
+  description?: string;
+  dueDate?: string;
+  maxPoints?: number;
+  alternateLink?: string;
+  state?: string;
+}
+
+export interface WorkspaceClassroomAnnouncementItem {
+  id: string;
+  text: string;
+  creationTime?: string;
+  alternateLink?: string;
 }
 
 export interface WorkspaceGmailItem {
@@ -534,6 +642,14 @@ export type ToolboxToolId =
   | 'gmail'
   | 'google_calendar'
   | 'google_contacts'
+  | 'google_drive'
+  | 'google_docs'
+  | 'google_sheets'
+  | 'google_slides'
+  | 'google_tasks'
+  | 'google_forms'
+  | 'google_meet'
+  | 'google_classroom'
   | 'automations'
   | 'plugins'
   | 'computer_use'

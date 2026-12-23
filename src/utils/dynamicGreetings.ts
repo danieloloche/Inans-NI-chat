@@ -93,6 +93,32 @@ export function generateShortGreeting(userName?: string): string {
   return `${welcome.headline}. ${welcome.subtitle}`;
 }
 
+export function rotateWelcomingMessage(userName?: string, currentSubtitle?: string): {
+  headline: string;
+  subtitle: string;
+} {
+  const cleanName = getCleanGreetingName(userName);
+  const hour = new Date().getHours();
+
+  let timeSalutation = "Hello";
+  if (hour >= 5 && hour < 12) timeSalutation = "Good morning";
+  else if (hour >= 12 && hour < 17) timeSalutation = "Good afternoon";
+  else if (hour >= 17 && hour < 22) timeSalutation = "Good evening";
+  else timeSalutation = "Peaceful night";
+
+  const headline = `${timeSalutation}, ${cleanName}`;
+  const candidates = GEMINI_WELCOMING_MESSAGES.filter(msg => msg !== currentSubtitle);
+  const pool = candidates.length > 0 ? candidates : GEMINI_WELCOMING_MESSAGES;
+  const nextSubtitle = pool[Math.floor(Math.random() * pool.length)];
+
+  try {
+    sessionStorage.setItem('inans_session_welcoming_subtitle', nextSubtitle);
+    localStorage.setItem('inans_last_welcome_subtitle', nextSubtitle);
+  } catch (e) {}
+
+  return { headline, subtitle: nextSubtitle };
+}
+
 export function getOrRotateWelcomeGreeting(userName?: string, _forceRotate: boolean = false): {
   text: string;
   isNewPeriod: boolean;

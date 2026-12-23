@@ -461,15 +461,13 @@ export function SVGWaveform({
             />
           </g>
         ) : (
-          <line
-            x1={center * 0.3}
-            y1={center}
-            x2={center * 1.7}
-            y2={center}
-            stroke="#e7e5e4"
-            strokeWidth="3"
-            strokeLinecap="round"
-            className="animate-pulse"
+          <circle
+            cx={center}
+            cy={center}
+            r={center * 0.62}
+            fill="none"
+            stroke="rgba(168, 162, 158, 0.35)"
+            strokeWidth="1.5"
           />
         )}
 

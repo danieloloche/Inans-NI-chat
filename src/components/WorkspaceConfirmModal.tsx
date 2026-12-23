@@ -4,6 +4,8 @@ import {
   Mail,
   Calendar,
   UserPlus,
+  CheckSquare,
+  Video,
   ShieldAlert,
   CheckCircle2,
   Loader2,
@@ -16,6 +18,10 @@ import {
   createCalendarEventConfirmed,
   deleteCalendarEventConfirmed,
   createGoogleContactConfirmed,
+  createGoogleTaskConfirmed,
+  updateGoogleTaskStatusConfirmed,
+  deleteGoogleTaskConfirmed,
+  createGoogleMeetSpaceConfirmed,
 } from '../utils/workspaceApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
@@ -43,7 +49,11 @@ export const WorkspaceConfirmModal: React.FC<WorkspaceConfirmModalProps> = ({
       ? { label: 'Gmail', icon: <Mail className="w-4 h-4 text-rose-600" />, bg: 'bg-rose-50 border-rose-200 text-rose-800' }
       : confirmation.service === 'calendar'
         ? { label: 'Google Calendar', icon: <Calendar className="w-4 h-4 text-sky-600" />, bg: 'bg-sky-50 border-sky-200 text-sky-800' }
-        : { label: 'Google Contacts', icon: <UserPlus className="w-4 h-4 text-emerald-600" />, bg: 'bg-emerald-50 border-emerald-200 text-emerald-800' };
+        : confirmation.service === 'tasks'
+          ? { label: 'Google Tasks', icon: <CheckSquare className="w-4 h-4 text-amber-600" />, bg: 'bg-amber-50 border-amber-200 text-amber-800' }
+          : confirmation.service === 'meet'
+            ? { label: 'Google Meet', icon: <Video className="w-4 h-4 text-teal-600" />, bg: 'bg-teal-50 border-teal-200 text-teal-800' }
+            : { label: 'Google Contacts', icon: <UserPlus className="w-4 h-4 text-emerald-600" />, bg: 'bg-emerald-50 border-emerald-200 text-emerald-800' };
 
   const handleConnectGoogle = async () => {
     setIsConnecting(true);
@@ -100,6 +110,53 @@ export const WorkspaceConfirmModal: React.FC<WorkspaceConfirmModalProps> = ({
           organization: p.organization ? String(p.organization) : undefined,
         });
         onExecuted(confirmation.confirmationId, 'confirmed', `Added "${created.name}" to Google Contacts.`);
+        onClose();
+      } else if (confirmation.service === 'tasks' && confirmation.action === 'create_task') {
+        if (!p.title?.trim()) throw new Error('Task title is required.');
+        const created = await createGoogleTaskConfirmed(workspaceToken, {
+          taskListId: p.taskListId ? String(p.taskListId) : '@default',
+          title: String(p.title),
+          notes: p.notes ? String(p.notes) : undefined,
+          dueIso: p.dueIso ? String(p.dueIso) : undefined,
+        });
+        onExecuted(confirmation.confirmationId, 'confirmed', `Task "${created.title}" added to Google Tasks.`);
+        onClose();
+      } else if (confirmation.service === 'tasks' && confirmation.action === 'update_task_status') {
+        if (!p.taskId) throw new Error('Missing Task ID.');
+        const nextStatus: 'needsAction' | 'completed' =
+          p.status === 'completed' ? 'completed' : 'needsAction';
+        const updated = await updateGoogleTaskStatusConfirmed(workspaceToken, {
+          taskListId: p.taskListId ? String(p.taskListId) : '@default',
+          taskId: String(p.taskId),
+          status: nextStatus,
+        });
+        onExecuted(
+          confirmation.confirmationId,
+          'confirmed',
+          `Task "${updated.title || p.title || 'Task'}" marked as ${nextStatus === 'completed' ? 'completed' : 'active'}.`
+        );
+        onClose();
+      } else if (confirmation.service === 'tasks' && confirmation.action === 'delete_task') {
+        if (!p.taskId) throw new Error('Missing Task ID.');
+        await deleteGoogleTaskConfirmed(workspaceToken, {
+          taskListId: p.taskListId ? String(p.taskListId) : '@default',
+          taskId: String(p.taskId),
+        });
+        onExecuted(confirmation.confirmationId, 'confirmed', 'Task deleted from Google Tasks.');
+        onClose();
+      } else if (confirmation.service === 'meet' && confirmation.action === 'create_meet_space') {
+        const accessType =
+          p.accessType === 'OPEN' || p.accessType === 'TRUSTED' || p.accessType === 'RESTRICTED'
+            ? p.accessType
+            : undefined;
+        const created = await createGoogleMeetSpaceConfirmed(workspaceToken, { accessType });
+        onExecuted(
+          confirmation.confirmationId,
+          'confirmed',
+          created.meetingUri
+            ? `Google Meet created: ${created.meetingUri} (Code: ${created.meetingCode || 'ready'})`
+            : 'Google Meet space created.'
+        );
         onClose();
       } else {
         throw new Error(`Unsupported Workspace confirmation action: ${confirmation.action}`);
@@ -188,6 +245,27 @@ export const WorkspaceConfirmModal: React.FC<WorkspaceConfirmModalProps> = ({
                 {p.email && <div><span className="font-semibold text-stone-500">Email:</span> <span className="font-mono">{p.email}</span></div>}
                 {p.phone && <div><span className="font-semibold text-stone-500">Phone:</span> <span className="font-mono">{p.phone}</span></div>}
                 {p.organization && <div><span className="font-semibold text-stone-500">Organization:</span> <span>{p.organization}</span></div>}
+              </>
+            )}
+
+            {confirmation.service === 'tasks' && (
+              <>
+                <div><span className="font-semibold text-stone-500">Task:</span> <span className="font-semibold text-stone-900">{p.title || p.taskId}</span></div>
+                {p.notes && <div><span className="font-semibold text-stone-500">Notes:</span> <span>{p.notes}</span></div>}
+                {p.dueIso && <div><span className="font-semibold text-stone-500">Due:</span> <span className="font-mono">{p.dueIso}</span></div>}
+                {confirmation.action === 'update_task_status' && (
+                  <div><span className="font-semibold text-stone-500">New Status:</span> <span className="font-semibold">{p.status === 'completed' ? 'Completed' : 'Active'}</span></div>
+                )}
+                {confirmation.action === 'delete_task' && (
+                  <div><span className="font-semibold text-rose-700">This task will be permanently deleted.</span></div>
+                )}
+              </>
+            )}
+
+            {confirmation.service === 'meet' && (
+              <>
+                <div><span className="font-semibold text-stone-500">Action:</span> <span className="font-semibold text-stone-900">Create a new Google Meet link</span></div>
+                <div><span className="font-semibold text-stone-500">Access:</span> <span className="font-mono text-stone-800">{p.accessType || 'Google Account Default'}</span></div>
               </>
             )}
           </div>

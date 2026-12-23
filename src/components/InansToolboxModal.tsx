@@ -17,6 +17,15 @@ import {
   AlertCircle,
   Loader2,
   FolderOpen,
+  FileText,
+  Table,
+  Presentation,
+  CheckSquare,
+  ExternalLink,
+  Check,
+  ClipboardList,
+  Video,
+  GraduationCap,
   UserCheck,
   ShieldCheck,
   LogOut,
@@ -36,10 +45,21 @@ import type {
   UserProfile,
   WebBrowserResult,
   WorkspaceCalendarEventItem,
+  WorkspaceClassroomAnnouncementItem,
+  WorkspaceClassroomCourseItem,
+  WorkspaceClassroomCourseWorkItem,
   WorkspaceContactItem,
+  WorkspaceDocPreview,
+  WorkspaceDriveFileItem,
   WorkspaceFileEntry,
+  WorkspaceFormPreview,
   WorkspaceGmailItem,
+  WorkspaceMeetSpaceItem,
   WorkspacePendingConfirmation,
+  WorkspaceSheetPreview,
+  WorkspaceSlidePreview,
+  WorkspaceTaskItem,
+  WorkspaceTaskListItem,
 } from '../types';
 import { clearWorkspaceAccessToken, connectGoogleWorkspace } from '../firebase';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -86,10 +106,29 @@ const FALLBACK_CATALOG: FunctionCallingToolMeta[] = [
   { id: 'gmail', functionName: 'gmail_workspace', displayName: 'Gmail Integration', category: 'workspace', description: 'Reads/searches Gmail live; prepares user-confirmed emails.', enabled: true, requiresAuth: true },
   { id: 'google_calendar', functionName: 'google_calendar_workspace', displayName: 'Google Calendar', category: 'workspace', description: 'Lists/searches events; prepares user-confirmed creations.', enabled: true, requiresAuth: true },
   { id: 'google_contacts', functionName: 'google_contacts_workspace', displayName: 'Google Contacts', category: 'workspace', description: 'Searches contacts; prepares user-confirmed additions.', enabled: true, requiresAuth: true },
+  { id: 'google_drive', functionName: 'google_drive_workspace', displayName: 'Google Drive', category: 'workspace', description: 'Lists and searches your Google Drive files, Docs, Sheets, Slides, and Forms live.', enabled: true, requiresAuth: true },
+  { id: 'google_docs', functionName: 'google_docs_workspace', displayName: 'Google Docs', category: 'workspace', description: 'Reads live text and tables from Google Docs by Document ID.', enabled: true, requiresAuth: true },
+  { id: 'google_sheets', functionName: 'google_sheets_workspace', displayName: 'Google Sheets', category: 'workspace', description: 'Reads live cell ranges and sheet tabs from Google Sheets by Spreadsheet ID.', enabled: true, requiresAuth: true },
+  { id: 'google_slides', functionName: 'google_slides_workspace', displayName: 'Google Slides', category: 'workspace', description: 'Reads slide text and structure from Google Slides presentations.', enabled: true, requiresAuth: true },
+  { id: 'google_tasks', functionName: 'google_tasks_workspace', displayName: 'Google Tasks', category: 'workspace', description: 'Lists Google Tasks; prepares user-confirmed task additions, completions, and deletions.', enabled: true, requiresAuth: true },
+  { id: 'google_forms', functionName: 'google_forms_workspace', displayName: 'Google Forms', category: 'workspace', description: 'Reads Google Forms questions and recent responses by Form ID.', enabled: true, requiresAuth: true },
+  { id: 'google_meet', functionName: 'google_meet_workspace', displayName: 'Google Meet', category: 'workspace', description: 'Looks up Google Meet spaces; prepares user-confirmed new meeting links.', enabled: true, requiresAuth: true },
+  { id: 'google_classroom', functionName: 'google_classroom_workspace', displayName: 'Google Classroom', category: 'workspace', description: 'Lists Google Classroom courses, coursework assignments, and announcements.', enabled: true, requiresAuth: true },
   { id: 'automations', functionName: 'manage_automations', displayName: 'Automations', category: 'automation', description: 'Creates, lists, toggles, and triggers scheduled workflows.', enabled: true },
   { id: 'plugins', functionName: 'plugin_integration', displayName: 'Plugin Integrations', category: 'automation', description: 'Invokes or registers external REST/webhook JSON plugins.', enabled: true },
   { id: 'computer_use', functionName: 'computer_use_action', displayName: 'Computer Use', category: 'automation', description: 'Inspects webpage controls, opens Inans panels, and builds workflows.', enabled: true },
   { id: 'function_calling', functionName: 'inspect_function_calling', displayName: 'Function Calling', category: 'compute', description: 'Inspects active Gemini declarations and toolbox call logs.', enabled: true },
+  { id: 'weather', functionName: 'get_live_weather', displayName: 'Weather & Air Quality', category: 'web', description: 'Live weather forecasts, temperature, humidity, wind, and AQI via Open-Meteo.', enabled: true },
+  { id: 'finance', functionName: 'get_finance_quote', displayName: 'Finance, Currency & Crypto', category: 'web', description: 'Live FX currency exchange rates and real-time crypto market prices.', enabled: true },
+  { id: 'world_clock', functionName: 'world_clock_and_timezone', displayName: 'World Clock & Timezones', category: 'compute', description: 'Exact current local times and DST-aware timezone conversions.', enabled: true },
+  { id: 'calculator', functionName: 'calculate_and_convert', displayName: 'Scientific Calculator & Converter', category: 'compute', description: 'Deterministic scientific math parser, unit converter, and financial calculator.', enabled: true },
+  { id: 'file_writer', functionName: 'create_and_export_file', displayName: 'Document & File Writer', category: 'files', description: 'Creates and saves workspace files across sessions.', enabled: true },
+  { id: 'academic_search', functionName: 'search_academic_papers', displayName: 'Academic & Research Search', category: 'web', description: 'Searches peer preprints and scientific papers via OpenAlex, arXiv, and Crossref.', enabled: true },
+  { id: 'wikipedia', functionName: 'lookup_wikipedia_knowledge', displayName: 'Wikipedia & Live Headlines', category: 'web', description: 'Retrieves Wikipedia summaries and live RSS/Hacker News headlines.', enabled: true },
+  { id: 'code_grep', functionName: 'grep_workspace_files', displayName: 'Code & Line Grep', category: 'files', description: 'Exact regex and literal line-numbered search across workspace files.', enabled: true },
+  { id: 'file_editor', functionName: 'edit_workspace_file', displayName: 'Surgical File Editor', category: 'files', description: 'Applies surgical search-and-replace or line-range edits on workspace files.', enabled: true },
+  { id: 'data_transformer', functionName: 'extract_structured_data', displayName: 'Structured Data & Schema Engine', category: 'compute', description: 'Parses, profiles, and converts CSV, JSON, Markdown tables, and text.', enabled: true },
+  { id: 'link_verifier', functionName: 'verify_web_links', displayName: 'Live Link Verifier', category: 'web', description: 'Checks public URLs for reachability, HTTP status, redirects, and titles.', enabled: true },
 ];
 
 export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
@@ -142,7 +181,9 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
   // Google Workspace state
   const [wsConnecting, setWsConnecting] = useState(false);
   const [wsError, setWsError] = useState<string | null>(null);
-  const [wsSubTab, setWsSubTab] = useState<'gmail' | 'calendar' | 'contacts'>('gmail');
+  const [wsSubTab, setWsSubTab] = useState<
+    'gmail' | 'calendar' | 'contacts' | 'drive' | 'docs' | 'sheets' | 'slides' | 'tasks' | 'forms' | 'meet' | 'classroom'
+  >('gmail');
   const [gmailQuery, setGmailQuery] = useState('');
   const [gmailLoading, setGmailLoading] = useState(false);
   const [gmailMessages, setGmailMessages] = useState<WorkspaceGmailItem[]>([]);
@@ -165,6 +206,47 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
   const [newContactLast, setNewContactLast] = useState('');
   const [newContactEmail, setNewContactEmail] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
+
+  const [driveQuery, setDriveQuery] = useState('');
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveFiles, setDriveFiles] = useState<WorkspaceDriveFileItem[]>([]);
+
+  const [docIdInput, setDocIdInput] = useState('');
+  const [docLoading, setDocLoading] = useState(false);
+  const [docPreview, setDocPreview] = useState<WorkspaceDocPreview | null>(null);
+
+  const [sheetIdInput, setSheetIdInput] = useState('');
+  const [sheetRangeInput, setSheetRangeInput] = useState('');
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetPreview, setSheetPreview] = useState<WorkspaceSheetPreview | null>(null);
+
+  const [slideIdInput, setSlideIdInput] = useState('');
+  const [slideLoading, setSlideLoading] = useState(false);
+  const [slidePreview, setSlidePreview] = useState<WorkspaceSlidePreview | null>(null);
+
+  const [taskLists, setTaskLists] = useState<WorkspaceTaskListItem[]>([]);
+  const [activeTaskListId, setActiveTaskListId] = useState('@default');
+  const [showCompletedTasks, setShowCompletedTasks] = useState(false);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksList, setTasksList] = useState<WorkspaceTaskItem[]>([]);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskNotes, setNewTaskNotes] = useState('');
+  const [newTaskDue, setNewTaskDue] = useState('');
+
+  const [formIdInput, setFormIdInput] = useState('');
+  const [formLoading, setFormLoading] = useState(false);
+  const [formPreview, setFormPreview] = useState<WorkspaceFormPreview | null>(null);
+
+  const [meetCodeInput, setMeetCodeInput] = useState('');
+  const [meetAccessType, setMeetAccessType] = useState<'OPEN' | 'TRUSTED' | 'RESTRICTED'>('OPEN');
+  const [meetLoading, setMeetLoading] = useState(false);
+  const [meetSpace, setMeetSpace] = useState<WorkspaceMeetSpaceItem | null>(null);
+
+  const [classroomLoading, setClassroomLoading] = useState(false);
+  const [classroomCourses, setClassroomCourses] = useState<WorkspaceClassroomCourseItem[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+  const [courseWorkList, setCourseWorkList] = useState<WorkspaceClassroomCourseWorkItem[]>([]);
+  const [courseAnnouncements, setCourseAnnouncements] = useState<WorkspaceClassroomAnnouncementItem[]>([]);
 
   // Automations form state
   const [autoName, setAutoName] = useState('');
@@ -419,6 +501,287 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
     }
   };
 
+  const handleFetchDrive = async () => {
+    setDriveLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/drive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({
+          query: driveQuery.trim() || undefined,
+          maxResults: 20,
+        }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setDriveFiles(Array.isArray(data.files) ? data.files : []);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Drive fetch failed');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  const handleFetchDoc = async (overrideId?: string) => {
+    const id = (overrideId ?? docIdInput).trim();
+    if (!id) {
+      setWsError('Enter a Google Doc ID or open one from Drive.');
+      return;
+    }
+    setDocLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/docs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({ documentId: id }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setDocPreview(data.document || null);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Docs read failed');
+    } finally {
+      setDocLoading(false);
+    }
+  };
+
+  const handleFetchSheet = async (overrideId?: string, overrideRange?: string) => {
+    const id = (overrideId ?? sheetIdInput).trim();
+    if (!id) {
+      setWsError('Enter a Google Sheet ID or open one from Drive.');
+      return;
+    }
+    setSheetLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/sheets', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({
+          spreadsheetId: id,
+          range: (overrideRange ?? sheetRangeInput).trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setSheetPreview(data.sheet || null);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Sheets read failed');
+    } finally {
+      setSheetLoading(false);
+    }
+  };
+
+  const handleFetchSlides = async (overrideId?: string) => {
+    const id = (overrideId ?? slideIdInput).trim();
+    if (!id) {
+      setWsError('Enter a Google Slides presentation ID or open one from Drive.');
+      return;
+    }
+    setSlideLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/slides', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({ presentationId: id }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setSlidePreview(data.presentation || null);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Slides read failed');
+    } finally {
+      setSlideLoading(false);
+    }
+  };
+
+  const handleFetchTasks = async (overrideListId?: string, overrideShowCompleted?: boolean) => {
+    setTasksLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/tasks', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'list',
+          taskListId: (overrideListId ?? activeTaskListId) || undefined,
+          showCompleted: overrideShowCompleted ?? showCompletedTasks,
+        }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      if (Array.isArray(data.taskLists)) setTaskLists(data.taskLists);
+      if (typeof data.activeListId === 'string' && data.activeListId) {
+        setActiveTaskListId(data.activeListId);
+      }
+      setTasksList(Array.isArray(data.tasks) ? data.tasks : []);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Tasks fetch failed');
+    } finally {
+      setTasksLoading(false);
+    }
+  };
+
+  const handleFetchForm = async (overrideId?: string) => {
+    const id = (overrideId ?? formIdInput).trim();
+    if (!id) {
+      setWsError('Enter a Google Form ID or open one from Drive.');
+      return;
+    }
+    setFormLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/forms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({ formId: id }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setFormPreview(data.form || null);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Forms read failed');
+    } finally {
+      setFormLoading(false);
+    }
+  };
+
+  const handleLookupMeet = async () => {
+    if (!meetCodeInput.trim()) {
+      setWsError('Enter a Google Meet link or meeting code.');
+      return;
+    }
+    setMeetLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/meet', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({ action: 'lookup', meetingCode: meetCodeInput.trim() }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setMeetSpace(data.space || null);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Meet lookup failed');
+    } finally {
+      setMeetLoading(false);
+    }
+  };
+
+  const handleFetchClassroomCourses = async () => {
+    setClassroomLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/classroom', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setClassroomCourses(Array.isArray(data.courses) ? data.courses : []);
+      setSelectedCourseId(null);
+      setCourseWorkList([]);
+      setCourseAnnouncements([]);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Classroom fetch failed');
+    } finally {
+      setClassroomLoading(false);
+    }
+  };
+
+  const handleFetchClassroomDetails = async (courseId: string) => {
+    setSelectedCourseId(courseId);
+    setClassroomLoading(true);
+    setWsError(null);
+    try {
+      const res = await fetch('/api/workspace/classroom', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workspaceToken ? { Authorization: `Bearer ${workspaceToken}` } : {}),
+        },
+        body: JSON.stringify({ courseId }),
+      });
+      const data = await res.json();
+      if (data.needsAuth) setWsError(data.authMessage || 'Google Workspace sign-in needed.');
+      else if (data.error) setWsError(data.error);
+      setCourseWorkList(Array.isArray(data.courseWork) ? data.courseWork : []);
+      setCourseAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
+    } catch (err: any) {
+      setWsError(err?.message || 'Google Classroom details failed');
+    } finally {
+      setClassroomLoading(false);
+    }
+  };
+
+  const handleOpenDriveFile = (file: WorkspaceDriveFileItem) => {
+    if (file.mimeType === 'application/vnd.google-apps.document') {
+      setDocIdInput(file.id);
+      setWsSubTab('docs');
+      void handleFetchDoc(file.id);
+    } else if (file.mimeType === 'application/vnd.google-apps.spreadsheet') {
+      setSheetIdInput(file.id);
+      setSheetRangeInput('');
+      setWsSubTab('sheets');
+      void handleFetchSheet(file.id, '');
+    } else if (file.mimeType === 'application/vnd.google-apps.presentation') {
+      setSlideIdInput(file.id);
+      setWsSubTab('slides');
+      void handleFetchSlides(file.id);
+    } else if (file.mimeType === 'application/vnd.google-apps.form') {
+      setFormIdInput(file.id);
+      setWsSubTab('forms');
+      void handleFetchForm(file.id);
+    }
+  };
+
+  const formatDriveMimeLabel = (mimeType: string) => {
+    if (mimeType === 'application/vnd.google-apps.document') return 'Google Doc';
+    if (mimeType === 'application/vnd.google-apps.spreadsheet') return 'Google Sheet';
+    if (mimeType === 'application/vnd.google-apps.presentation') return 'Google Slides';
+    if (mimeType === 'application/vnd.google-apps.form') return 'Google Form';
+    if (mimeType === 'application/vnd.google-apps.folder') return 'Folder';
+    if (mimeType === 'application/pdf') return 'PDF';
+    return mimeType.split('/').pop() || 'File';
+  };
+
   const handleAddAutomation = () => {
     if (!autoName.trim() || !autoPayload.trim()) return;
     const newRule: AutomationRule = {
@@ -500,7 +863,7 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
   };
 
   const tabs: { id: ToolboxTabId; label: string; icon: React.ReactNode }[] = [
-    { id: 'functions', label: `Functions (${activeDeclarationCount}/15)`, icon: <Code2 className="w-3.5 h-3.5" /> },
+    { id: 'functions', label: `Functions (${activeDeclarationCount}/${catalog.length})`, icon: <Code2 className="w-3.5 h-3.5" /> },
     { id: 'web_python', label: 'Web & Python', icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: 'files_context', label: 'Files & Context', icon: <FileSearch className="w-3.5 h-3.5" /> },
     { id: 'workspace', label: 'Google Workspace', icon: <Mail className="w-3.5 h-3.5" /> },
@@ -522,7 +885,7 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
                 Inans Unified Toolbox &amp; Function Calling Hub
               </h2>
               <p className="text-[11px] text-stone-500 truncate">
-                15 live capabilities • Gemini tool declarations • SSRF-protected web/plugins • Isolated Python 3.11
+                {catalog.length} live capabilities • Gemini tool declarations • SSRF-protected web/plugins • Isolated Python 3.11
               </p>
             </div>
           </div>
@@ -566,7 +929,7 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-orange-50/70 border border-orange-200/80">
                 <div>
                   <p className="text-xs font-bold text-orange-950">
-                    {activeDeclarationCount} of 15 Gemini Function Declarations Active
+                    {activeDeclarationCount} of {catalog.length} Gemini Function Declarations Active
                   </p>
                   <p className="text-[11px] text-orange-800/85">
                     Toggle individual tools on or off below. Active tools are dynamically registered into Inans' live function-calling turns.
@@ -583,7 +946,7 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
                   }}
                   className="px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold cursor-pointer"
                 >
-                  Enable All 15
+                  Enable All {catalog.length}
                 </button>
               </div>
 
@@ -1029,17 +1392,34 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center gap-2">
-                {(['gmail', 'calendar', 'contacts'] as const).map((sub) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'gmail', label: 'Gmail' },
+                    { id: 'calendar', label: 'Calendar' },
+                    { id: 'contacts', label: 'Contacts' },
+                    { id: 'drive', label: 'Drive' },
+                    { id: 'docs', label: 'Docs' },
+                    { id: 'sheets', label: 'Sheets' },
+                    { id: 'slides', label: 'Slides' },
+                    { id: 'tasks', label: 'Tasks' },
+                    { id: 'forms', label: 'Forms' },
+                    { id: 'meet', label: 'Meet' },
+                    { id: 'classroom', label: 'Classroom' },
+                  ] as const
+                ).map((sub) => (
                   <button
-                    key={sub}
+                    key={sub.id}
                     type="button"
-                    onClick={() => setWsSubTab(sub)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize cursor-pointer ${
-                      wsSubTab === sub ? 'bg-orange-600 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                    onClick={() => {
+                      setWsSubTab(sub.id);
+                      setWsError(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                      wsSubTab === sub.id ? 'bg-orange-600 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
                     }`}
                   >
-                    {sub === 'gmail' ? 'Gmail' : sub === 'calendar' ? 'Google Calendar' : 'Google Contacts'}
+                    {sub.label}
                   </button>
                 ))}
               </div>
@@ -1335,6 +1715,716 @@ export const InansToolboxModal: React.FC<InansToolboxModalProps> = ({
                     >
                       Review &amp; Add Contact
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {wsSubTab === 'drive' && (
+                <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-amber-600" />
+                    <h4 className="text-xs font-bold text-stone-900">Google Drive (Read-Only)</h4>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={driveQuery}
+                      onChange={(e) => setDriveQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleFetchDrive();
+                      }}
+                      placeholder="Search file names in Google Drive..."
+                      className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleFetchDrive}
+                      disabled={driveLoading}
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {driveLoading ? 'Loading...' : 'List Files'}
+                    </button>
+                  </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {driveFiles.length === 0 ? (
+                      <p className="text-xs text-stone-400 italic">Click "List Files" to browse your live Google Drive.</p>
+                    ) : (
+                      driveFiles.map((f) => {
+                        const isReadableWorkspaceFile =
+                          f.mimeType === 'application/vnd.google-apps.document' ||
+                          f.mimeType === 'application/vnd.google-apps.spreadsheet' ||
+                          f.mimeType === 'application/vnd.google-apps.presentation' ||
+                          f.mimeType === 'application/vnd.google-apps.form';
+                        return (
+                          <div
+                            key={f.id}
+                            className="p-2.5 rounded-xl bg-white border border-stone-200 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-stone-900 truncate">{f.name}</p>
+                              <p className="text-[10px] text-stone-500">
+                                {formatDriveMimeLabel(f.mimeType)}
+                                {f.modifiedTime ? ` • ${new Date(f.modifiedTime).toLocaleDateString()}` : ''}
+                                {f.size ? ` • ${Math.max(1, Math.round(Number(f.size) / 1024))} KB` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isReadableWorkspaceFile && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDriveFile(f)}
+                                  className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-[10px] cursor-pointer"
+                                >
+                                  Open
+                                </button>
+                              )}
+                              {f.webViewLink && (
+                                <a
+                                  href={f.webViewLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600"
+                                  title="Open in Google Drive"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {wsSubTab === 'docs' && (
+                <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-blue-600" />
+                    <h4 className="text-xs font-bold text-stone-900">Google Docs Reader (Read-Only)</h4>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={docIdInput}
+                      onChange={(e) => setDocIdInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleFetchDoc();
+                      }}
+                      placeholder="Paste Google Doc ID (or click Open in Drive)"
+                      className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchDoc()}
+                      disabled={docLoading}
+                      className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {docLoading ? 'Reading...' : 'Read Doc'}
+                    </button>
+                  </div>
+                  {docPreview ? (
+                    <div className="p-3.5 rounded-xl bg-white border border-stone-200 space-y-2">
+                      <p className="text-xs font-bold text-stone-900">{docPreview.title}</p>
+                      <div className="text-xs text-stone-700 whitespace-pre-wrap leading-relaxed max-h-80 overflow-y-auto bg-stone-50 p-3 rounded-lg border border-stone-200/70">
+                        {docPreview.text || '(This document appears empty.)'}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">Enter a Document ID or open a Google Doc from the Drive tab.</p>
+                  )}
+                </div>
+              )}
+
+              {wsSubTab === 'sheets' && (
+                <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Table className="w-4 h-4 text-emerald-600" />
+                    <h4 className="text-xs font-bold text-stone-900">Google Sheets Reader (Read-Only)</h4>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      value={sheetIdInput}
+                      onChange={(e) => setSheetIdInput(e.target.value)}
+                      placeholder="Spreadsheet ID"
+                      className="flex-1 min-w-[200px] rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={sheetRangeInput}
+                      onChange={(e) => setSheetRangeInput(e.target.value)}
+                      placeholder="Range (optional, e.g. Sheet1!A1:F20)"
+                      className="w-56 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchSheet()}
+                      disabled={sheetLoading}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {sheetLoading ? 'Reading...' : 'Read Sheet'}
+                    </button>
+                  </div>
+                  {sheetPreview ? (
+                    <div className="p-3.5 rounded-xl bg-white border border-stone-200 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-stone-900">{sheetPreview.title}</p>
+                        <span className="text-[10px] font-mono text-stone-500">{sheetPreview.activeSheet}</span>
+                      </div>
+                      {sheetPreview.sheetTitles.length > 1 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {sheetPreview.sheetTitles.map((st) => {
+                            const range = `'${st.replace(/'/g, "''")}'!A1:Z50`;
+                            const isActive = sheetPreview.activeSheet.startsWith(`'${st.replace(/'/g, "''")}'`) || sheetPreview.activeSheet.startsWith(`${st}!`);
+                            return (
+                              <button
+                                key={st}
+                                type="button"
+                                onClick={() => {
+                                  setSheetRangeInput(range);
+                                  void handleFetchSheet(sheetPreview.spreadsheetId, range);
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
+                                  isActive ? 'bg-emerald-600 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                                }`}
+                              >
+                                {st}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {sheetPreview.values.length === 0 ? (
+                        <p className="text-xs text-stone-400 italic">No cell values found in this range.</p>
+                      ) : (
+                        <div className="overflow-x-auto max-h-72 border border-stone-200 rounded-lg">
+                          <table className="min-w-full text-[11px] border-collapse">
+                            <tbody>
+                              {sheetPreview.values.map((row, rIdx) => (
+                                <tr key={rIdx} className={rIdx === 0 ? 'bg-stone-100 font-semibold text-stone-900' : 'border-t border-stone-200/70 bg-white'}>
+                                  {row.map((cell, cIdx) => (
+                                    <td key={cIdx} className="px-2.5 py-1.5 border-r border-stone-200/60 last:border-r-0 whitespace-nowrap max-w-[220px] truncate">
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">Enter a Spreadsheet ID or open a Google Sheet from the Drive tab.</p>
+                  )}
+                </div>
+              )}
+
+              {wsSubTab === 'slides' && (
+                <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Presentation className="w-4 h-4 text-orange-600" />
+                    <h4 className="text-xs font-bold text-stone-900">Google Slides Reader (Read-Only)</h4>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={slideIdInput}
+                      onChange={(e) => setSlideIdInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleFetchSlides();
+                      }}
+                      placeholder="Paste Google Slides Presentation ID (or click Open in Drive)"
+                      className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchSlides()}
+                      disabled={slideLoading}
+                      className="px-3.5 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {slideLoading ? 'Reading...' : 'Read Slides'}
+                    </button>
+                  </div>
+                  {slidePreview ? (
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-bold text-stone-900">
+                        {slidePreview.title} ({slidePreview.slides.length} slide{slidePreview.slides.length === 1 ? '' : 's'})
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto">
+                        {slidePreview.slides.map((slide) => (
+                          <div key={slide.objectId} className="p-3 rounded-xl bg-white border border-stone-200 space-y-1">
+                            <span className="text-[10px] font-bold text-orange-700">Slide {slide.index}</span>
+                            <p className="text-[11px] text-stone-700 whitespace-pre-wrap leading-relaxed">
+                              {slide.text || '(No text content on this slide)'}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">Enter a Presentation ID or open Google Slides from the Drive tab.</p>
+                  )}
+                </div>
+              )}
+
+              {wsSubTab === 'tasks' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckSquare className="w-4 h-4 text-amber-600" />
+                        <h4 className="text-xs font-bold text-stone-900">Google Tasks</h4>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={showCompletedTasks}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setShowCompletedTasks(next);
+                              if (workspaceToken) void handleFetchTasks(activeTaskListId, next);
+                            }}
+                          />
+                          <span>Show completed</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchTasks()}
+                          disabled={tasksLoading}
+                          className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {tasksLoading ? 'Loading...' : 'Load Tasks'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {taskLists.length > 1 && (
+                      <select
+                        value={activeTaskListId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setActiveTaskListId(nextId);
+                          void handleFetchTasks(nextId, showCompletedTasks);
+                        }}
+                        className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                      >
+                        {taskLists.map((list) => (
+                          <option key={list.id} value={list.id}>
+                            {list.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {tasksList.length === 0 ? (
+                        <p className="text-xs text-stone-400 italic">Click "Load Tasks" to view your Google Tasks list.</p>
+                      ) : (
+                        tasksList.map((t) => {
+                          const isDone = t.status === 'completed';
+                          return (
+                            <div
+                              key={t.id}
+                              className="p-2.5 rounded-xl bg-white border border-stone-200 flex items-start justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className={`font-bold ${isDone ? 'line-through text-stone-400' : 'text-stone-900'}`}>
+                                  {t.title}
+                                </p>
+                                {t.notes && <p className="text-[10px] text-stone-500 mt-0.5 line-clamp-2">{t.notes}</p>}
+                                {t.due && (
+                                  <p className="text-[10px] font-mono text-amber-700 mt-0.5">
+                                    Due: {new Date(t.due).toLocaleDateString()}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onRequestWorkspaceConfirm({
+                                      confirmationId: `wconf-${Date.now()}`,
+                                      service: 'tasks',
+                                      action: 'update_task_status',
+                                      title: isDone ? `Reopen Task: ${t.title}` : `Complete Task: ${t.title}`,
+                                      description: isDone
+                                        ? 'Mark this Google Task as active again.'
+                                        : 'Mark this Google Task as completed.',
+                                      status: 'pending',
+                                      payload: {
+                                        taskListId: t.taskListId,
+                                        taskId: t.id,
+                                        title: t.title,
+                                        status: isDone ? 'needsAction' : 'completed',
+                                      },
+                                    })
+                                  }
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                                    isDone
+                                      ? 'bg-stone-100 hover:bg-stone-200 text-stone-700'
+                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                                  }`}
+                                  title={isDone ? 'Confirm reopen task' : 'Confirm complete task'}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>{isDone ? 'Reopen' : 'Done'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onRequestWorkspaceConfirm({
+                                      confirmationId: `wconf-${Date.now()}`,
+                                      service: 'tasks',
+                                      action: 'delete_task',
+                                      title: `Delete Task: ${t.title}`,
+                                      description: 'Remove this task from your Google Tasks list.',
+                                      status: 'pending',
+                                      payload: {
+                                        taskListId: t.taskListId,
+                                        taskId: t.id,
+                                        title: t.title,
+                                      },
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  title="Confirm delete task"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-2.5">
+                    <h4 className="text-xs font-bold text-stone-900">Add Task (Confirmation Required)</h4>
+                    <input
+                      type="text"
+                      value={newTaskTitle}
+                      onChange={(e) => setNewTaskTitle(e.target.value)}
+                      placeholder="Task title"
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <textarea
+                      rows={3}
+                      value={newTaskNotes}
+                      onChange={(e) => setNewTaskNotes(e.target.value)}
+                      placeholder="Notes (optional)"
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      type="date"
+                      value={newTaskDue}
+                      onChange={(e) => setNewTaskDue(e.target.value)}
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const dueIso = newTaskDue ? new Date(`${newTaskDue}T12:00:00Z`).toISOString() : undefined;
+                        onRequestWorkspaceConfirm({
+                          confirmationId: `wconf-${Date.now()}`,
+                          service: 'tasks',
+                          action: 'create_task',
+                          title: `Add Task: ${newTaskTitle.trim() || 'New Task'}`,
+                          description: dueIso ? `Due: ${newTaskDue}` : 'Will be added to your Google Tasks list.',
+                          status: 'pending',
+                          payload: {
+                            taskListId: activeTaskListId || '@default',
+                            title: newTaskTitle.trim(),
+                            notes: newTaskNotes.trim() || undefined,
+                            dueIso,
+                          },
+                        });
+                      }}
+                      className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Review &amp; Confirm Add
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {wsSubTab === 'forms' && (
+                <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <ClipboardList className="w-4 h-4 text-purple-600" />
+                    <h4 className="text-xs font-bold text-stone-900">Google Forms &amp; Responses (Read-Only)</h4>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={formIdInput}
+                      onChange={(e) => setFormIdInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleFetchForm();
+                      }}
+                      placeholder="Paste Google Form ID (or click Open in Drive)"
+                      className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchForm()}
+                      disabled={formLoading}
+                      className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {formLoading ? 'Reading...' : 'Read Form'}
+                    </button>
+                  </div>
+                  {formPreview ? (
+                    <div className="space-y-3">
+                      <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-stone-900">{formPreview.title}</p>
+                          {formPreview.responderUri && (
+                            <a
+                              href={formPreview.responderUri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-700 hover:underline"
+                            >
+                              <span>Open Form</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                        {formPreview.description && <p className="text-[11px] text-stone-600">{formPreview.description}</p>}
+                        <p className="text-[10px] text-stone-500">
+                          {formPreview.questions.length} question{formPreview.questions.length === 1 ? '' : 's'} • {formPreview.responseCount} response{formPreview.responseCount === 1 ? '' : 's'} loaded
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-2 max-h-64 overflow-y-auto">
+                          <p className="text-[11px] font-bold text-stone-800">Questions</p>
+                          {formPreview.questions.length === 0 ? (
+                            <p className="text-xs text-stone-400 italic">No questions found in this form.</p>
+                          ) : (
+                            formPreview.questions.map((q) => (
+                              <div key={q.itemId} className="p-2 rounded-lg bg-stone-50 border border-stone-200/70 text-[11px]">
+                                <p className="font-semibold text-stone-900">
+                                  {q.title} {q.required && <span className="text-rose-600">*</span>}
+                                </p>
+                                <p className="text-[10px] font-mono text-stone-500">{q.kind}</p>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-2 max-h-64 overflow-y-auto">
+                          <p className="text-[11px] font-bold text-stone-800">Recent Responses</p>
+                          {formPreview.responses.length === 0 ? (
+                            <p className="text-xs text-stone-400 italic">No responses recorded yet.</p>
+                          ) : (
+                            formPreview.responses.map((r) => (
+                              <div key={r.responseId} className="p-2 rounded-lg bg-stone-50 border border-stone-200/70 text-[11px] space-y-1">
+                                <p className="text-[10px] text-stone-500">
+                                  {r.respondentEmail || 'Respondent'}
+                                  {r.submittedAt ? ` • ${new Date(r.submittedAt).toLocaleString()}` : ''}
+                                </p>
+                                {r.answers.map((a, idx) => (
+                                  <p key={`${r.responseId}-${idx}`} className="text-stone-800 truncate">
+                                    {a.value || '(empty)'}
+                                  </p>
+                                ))}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-stone-400 italic">Enter a Form ID or open a Google Form from the Drive tab.</p>
+                  )}
+                </div>
+              )}
+
+              {wsSubTab === 'meet' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <Video className="w-4 h-4 text-teal-600" />
+                      <h4 className="text-xs font-bold text-stone-900">Look Up Google Meet Space</h4>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={meetCodeInput}
+                        onChange={(e) => setMeetCodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleLookupMeet();
+                        }}
+                        placeholder="Meeting code or meet.google.com link"
+                        className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleLookupMeet()}
+                        disabled={meetLoading}
+                        className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {meetLoading ? 'Checking...' : 'Check'}
+                      </button>
+                    </div>
+                    {meetSpace ? (
+                      <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-1.5 text-xs">
+                        <p className="font-bold text-stone-900">Code: <span className="font-mono">{meetSpace.meetingCode}</span></p>
+                        {meetSpace.accessType && (
+                          <p className="text-[11px] text-stone-600">Access: <span className="font-mono">{meetSpace.accessType}</span></p>
+                        )}
+                        <a
+                          href={meetSpace.meetingUri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-teal-700 font-bold hover:underline"
+                        >
+                          <span>{meetSpace.meetingUri}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-stone-400 italic">Enter a meeting code to check its live Google Meet details.</p>
+                    )}
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                    <h4 className="text-xs font-bold text-stone-900">Create New Meeting Link (Confirmation Required)</h4>
+                    <select
+                      value={meetAccessType}
+                      onChange={(e) => setMeetAccessType(e.target.value as 'OPEN' | 'TRUSTED' | 'RESTRICTED')}
+                      className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                    >
+                      <option value="OPEN">Open (anyone with the link can join)</option>
+                      <option value="TRUSTED">Trusted (domain / invited guests)</option>
+                      <option value="RESTRICTED">Restricted (host approval required)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRequestWorkspaceConfirm({
+                          confirmationId: `wconf-${Date.now()}`,
+                          service: 'meet',
+                          action: 'create_meet_space',
+                          title: 'Create New Google Meet Space',
+                          description: `Access setting: ${meetAccessType}`,
+                          status: 'pending',
+                          payload: { accessType: meetAccessType },
+                        })
+                      }
+                      className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Review &amp; Create Meet Link
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {wsSubTab === 'classroom' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <GraduationCap className="w-4 h-4 text-green-700" />
+                        <h4 className="text-xs font-bold text-stone-900">Google Classroom Courses</h4>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleFetchClassroomCourses()}
+                        disabled={classroomLoading}
+                        className="px-3 py-1.5 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {classroomLoading ? 'Loading...' : 'Load Courses'}
+                      </button>
+                    </div>
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {classroomCourses.length === 0 ? (
+                        <p className="text-xs text-stone-400 italic">Click "Load Courses" to view your Google Classroom classes.</p>
+                      ) : (
+                        classroomCourses.map((c) => (
+                          <div
+                            key={c.id}
+                            className={`p-2.5 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                              selectedCourseId === c.id ? 'bg-green-50 border-green-300' : 'bg-white border-stone-200'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-stone-900 truncate">{c.name}</p>
+                              <p className="text-[10px] text-stone-500 truncate">
+                                {[c.section, c.courseState].filter(Boolean).join(' • ') || 'Course'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleFetchClassroomDetails(c.id)}
+                                className="px-2.5 py-1 rounded-lg bg-green-700 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                View
+                              </button>
+                              {c.alternateLink && (
+                                <a
+                                  href={c.alternateLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600"
+                                  title="Open in Google Classroom"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-stone-200 bg-stone-50/50 space-y-3">
+                    <h4 className="text-xs font-bold text-stone-900">Assignments &amp; Announcements</h4>
+                    {!selectedCourseId ? (
+                      <p className="text-xs text-stone-400 italic">Select a course on the left to load coursework and announcements.</p>
+                    ) : (
+                      <div className="space-y-3 max-h-64 overflow-y-auto">
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-bold text-stone-700">Coursework ({courseWorkList.length})</p>
+                          {courseWorkList.length === 0 ? (
+                            <p className="text-[11px] text-stone-400 italic">No assignments found.</p>
+                          ) : (
+                            courseWorkList.map((w) => (
+                              <div key={w.id} className="p-2 rounded-lg bg-white border border-stone-200 text-[11px] space-y-0.5">
+                                <p className="font-bold text-stone-900">{w.title}</p>
+                                <p className="text-[10px] text-stone-500">
+                                  {w.dueDate ? `Due ${w.dueDate}` : 'No due date'}
+                                  {typeof w.maxPoints === 'number' ? ` • ${w.maxPoints} pts` : ''}
+                                </p>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-bold text-stone-700">Announcements ({courseAnnouncements.length})</p>
+                          {courseAnnouncements.length === 0 ? (
+                            <p className="text-[11px] text-stone-400 italic">No announcements found.</p>
+                          ) : (
+                            courseAnnouncements.map((a) => (
+                              <div key={a.id} className="p-2 rounded-lg bg-white border border-stone-200 text-[11px] space-y-0.5">
+                                <p className="text-stone-800 whitespace-pre-wrap line-clamp-3">{a.text || '(Announcement)'}</p>
+                                {a.creationTime && (
+                                  <p className="text-[10px] text-stone-400">{new Date(a.creationTime).toLocaleString()}</p>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
